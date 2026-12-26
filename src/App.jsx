@@ -52,6 +52,7 @@ import {
 import {
   applyDecodedSyncData,
   clearSyncHashFromUrl,
+  decodeDirectQrSyncHash,
   decodeSyncInput,
 } from './utils/sync.js';
 import { parsePairHash } from './utils/p2pSync.js';
@@ -91,7 +92,7 @@ export function App() {
   const [pendingSyncBanner, setPendingSyncBanner] = useState(null);
   const [rewardToast, setRewardToast] = useState(null);
 
-  // Check for incoming #sync=... or QR #pair=... link on startup
+  // Check for incoming #sync=..., #syncz=... (Direct QR), or live #pair=... link on startup
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (window.location.hash.startsWith('#pair=')) {
@@ -100,6 +101,12 @@ export function App() {
         setIncomingPair(parsed);
         setSyncModalOpen(true);
       }
+      return;
+    }
+    if (window.location.hash.startsWith('#syncz=')) {
+      decodeDirectQrSyncHash(window.location.hash)
+        .then((decoded) => setPendingSyncBanner(decoded))
+        .catch(() => clearSyncHashFromUrl());
       return;
     }
     if (window.location.hash.startsWith('#sync=')) {

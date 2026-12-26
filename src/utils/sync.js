@@ -74,9 +74,77 @@ export function buildShareSyncUrl(state) {
 }
 
 export function clearSyncHashFromUrl() {
-  if (typeof window !== 'undefined' && window.location.hash.startsWith('#sync=')) {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.hash.startsWith('#sync=') || window.location.hash.startsWith('#syncz='))
+  ) {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64u) {
+  const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+  const binary = atob(b64 + pad);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Compresses the workspace snapshot into a compact #syncz=... URL hash suitable for
+ * offline Direct QR codes (returns null if the snapshot is too large for a scannable QR).
+ */
+export async function buildDirectQrSyncUrl(state, maxUrlChars = 1950) {
+  if (typeof CompressionStream === 'undefined' || typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const payload = JSON.stringify(createSyncPayload(state));
+    const rawBytes = new TextEncoder().encode(payload);
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    writer.write(rawBytes);
+    writer.close();
+    const gzBuf = await new Response(cs.readable).arrayBuffer();
+    const encoded = bytesToBase64Url(new Uint8Array(gzBuf));
+    const base = `${window.location.origin}${window.location.pathname}`;
+    const url = `${base}#syncz=${encoded}`;
+    return url.length <= maxUrlChars ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function decodeDirectQrSyncHash(hashStr) {
+  if (!hashStr || !hashStr.startsWith('#syncz=')) {
+    throw new Error('Invalid direct QR sync link.');
+  }
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('Your browser does not support gzip QR decompression.');
+  }
+  const b64u = decodeURIComponent(hashStr.slice('#syncz='.length));
+  const gzBytes = base64UrlToBytes(b64u);
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  writer.write(gzBytes);
+  writer.close();
+  const outBuf = await new Response(ds.readable).arrayBuffer();
+  const json = new TextDecoder().decode(outBuf);
+  const parsed = JSON.parse(json);
+  if (!parsed || parsed.app !== 'cadence-pwa' || !parsed.data) {
+    throw new Error('Unrecognized Cadence QR backup format.');
+  }
+  return parsed.data;
 }
 
 export { STORAGE_KEYS };

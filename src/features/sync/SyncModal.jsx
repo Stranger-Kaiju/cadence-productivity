@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  SYNC_PROTOCOL_VERSION,
   clearPairHashFromUrl,
   formatOtpDisplay,
   normalizeOtp,
@@ -23,6 +24,7 @@ import {
 } from '../../utils/p2pSync.js';
 import {
   applyDecodedSyncData,
+  buildDirectQrSyncUrl,
   decodeSyncInput,
   downloadBackupJson,
   encodeSyncCode,
@@ -53,6 +55,7 @@ export function SyncModal({
   const [hostState, setHostState] = useState('idle'); // 'idle'|'starting'|'waiting'|'approval'|'sending'|'done'|'expired'|'error'
   const [hostInfo, setHostInfo] = useState(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrKind, setQrKind] = useState('pair'); // 'direct' | 'pair'
   const [remainingMs, setRemainingMs] = useState(0);
   const [pendingApproval, setPendingApproval] = useState(null);
   const [copiedOtp, setCopiedOtp] = useState(false);
@@ -97,6 +100,26 @@ export function SyncModal({
     setHostInfo(null);
     setHostState('starting');
 
+    // Generate instant offline Direct QR immediately when workspace fits in a QR code
+    try {
+      const directUrl = await buildDirectQrSyncUrl(stateSnapshot);
+      if (directUrl) {
+        const QRCode = (await import('qrcode')).default;
+        const dataUrl = await QRCode.toDataURL(directUrl, {
+          width: 240,
+          margin: 2,
+          errorCorrectionLevel: 'L',
+          color: { dark: '#09090b', light: '#ffffff' },
+        });
+        setQrKind('direct');
+        setQrDataUrl(dataUrl);
+      } else {
+        setQrKind('pair');
+      }
+    } catch {
+      setQrKind('pair');
+    }
+
     try {
       const session = await startHostPairingSession({
         stateSnapshot,
@@ -104,17 +127,22 @@ export function SyncModal({
           setHostInfo(info);
           setRemainingMs(Math.max(0, info.expiresAt - Date.now()));
           setHostState('waiting');
-          try {
-            const QRCode = (await import('qrcode')).default;
-            const dataUrl = await QRCode.toDataURL(info.pairUrl, {
-              width: 220,
-              margin: 2,
-              errorCorrectionLevel: 'M',
-              color: { dark: '#09090b', light: '#ffffff' },
-            });
-            setQrDataUrl(dataUrl);
-          } catch {
-            // Still works with 6-digit OTP even if QR fails
+          // Only overwrite QR with Live Pairing QR if snapshot didn't fit in Direct QR
+          const directUrl = await buildDirectQrSyncUrl(stateSnapshot);
+          if (!directUrl) {
+            try {
+              const QRCode = (await import('qrcode')).default;
+              const dataUrl = await QRCode.toDataURL(info.pairUrl, {
+                width: 240,
+                margin: 2,
+                errorCorrectionLevel: 'M',
+                color: { dark: '#09090b', light: '#ffffff' },
+              });
+              setQrKind('pair');
+              setQrDataUrl(dataUrl);
+            } catch {
+              // Still works with 6-digit OTP even if QR fails
+            }
           }
         },
         onPeerWaitingApproval: (approval) => {
@@ -341,8 +369,11 @@ export function SyncModal({
               <QrCode className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
-                2-Device Sync (OTP &amp; QR)
+              <h3 className="flex items-center gap-2 text-base font-semibold text-zinc-900 dark:text-zinc-50">
+                <span>2-Device Sync (OTP &amp; QR)</span>
+                <span className="rounded bg-zinc-200 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-500 dark:text-zinc-400">
+                  {SYNC_PROTOCOL_VERSION}
+                </span>
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 End-to-end encrypted &middot; works on Wi-Fi &amp; mobile data (max 2 devices)
@@ -443,7 +474,9 @@ export function SyncModal({
 
                   {hostState === 'waiting' && (
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Scan the QR code with your phone camera, or tap <strong>Sync → Enter OTP</strong> on the other device.
+                      {qrKind === 'direct'
+                        ? 'Scan the instant offline QR with your phone camera (no relay needed!), or enter the 6-digit OTP via Sync → Enter OTP.'
+                        : 'Scan the QR code with your phone camera, or tap Sync → Enter OTP on the other device.'}
                     </p>
                   )}
 
@@ -507,11 +540,25 @@ export function SyncModal({
               )}
 
               {(hostState === 'expired' || hostState === 'error') && (
-                <div className="flex flex-col items-center gap-2 py-6">
+                <div className="flex flex-col items-center gap-3 py-4">
+                  {qrKind === 'direct' && qrDataUrl && (
+                    <div className="space-y-1.5">
+                      <div className="mx-auto inline-block rounded-2xl bg-white p-2.5 shadow-md">
+                        <img
+                          src={qrDataUrl}
+                          alt="Instant offline QR code to sync Cadence"
+                          className="h-44 w-44"
+                        />
+                      </div>
+                      <p className="text-[11px] text-emerald-400">
+                        Instant offline QR still works — scan with your phone camera!
+                      </p>
+                    </div>
+                  )}
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
                     {hostState === 'expired'
                       ? 'This OTP code expired after 5 minutes.'
-                      : 'Could not start an encrypted sync session.'}
+                      : 'Live OTP relay unavailable right now.'}
                   </p>
                   <button
                     type="button"

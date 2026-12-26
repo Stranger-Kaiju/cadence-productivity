@@ -53,7 +53,12 @@ import {
   splitIntoChunks,
   summarizeSyncData,
 } from '../src/utils/p2pSync.js';
-import { createSyncPayload, decodeSyncInput } from '../src/utils/sync.js';
+import {
+  buildDirectQrSyncUrl,
+  createSyncPayload,
+  decodeDirectQrSyncHash,
+  decodeSyncInput,
+} from '../src/utils/sync.js';
 
 test('date helpers compute day differences across month/year boundaries cleanly', () => {
   assert.equal(addDays('2026-12-31', 1), '2027-01-01');
@@ -228,7 +233,7 @@ test('Duolingo reward system prevents duplicate XP farming and unlocks milestone
   assert.ok(badgeEval.newlyUnlocked.some((b) => b.id === 'attendance_ace'));
 });
 
-test('ICS and Sync serializers handle events, habits, assessments, and backups cleanly', () => {
+test('ICS and Sync serializers handle events, habits, assessments, and backups cleanly', async () => {
   const eventIcs = generateEventIcs({
     id: 'e1',
     title: 'Sprint Review, Team',
@@ -256,6 +261,15 @@ test('ICS and Sync serializers handle events, habits, assessments, and backups c
   const payload = createSyncPayload({ habits: [{ id: '1' }], tasks: [], events: [] });
   const decoded = decodeSyncInput(JSON.stringify(payload));
   assert.equal(decoded.habits.length, 1);
+
+  // Verify Direct QR gzip hash encode/decode round-trip
+  globalThis.window = { location: { origin: 'https://example.com', pathname: '/app/' } };
+  const directUrl = await buildDirectQrSyncUrl({ habits: [{ id: 'h1', title: 'Read' }], tasks: [], events: [] });
+  delete globalThis.window;
+  assert.ok(directUrl && directUrl.includes('#syncz='));
+  const hashPart = directUrl.slice(directUrl.indexOf('#syncz='));
+  const unpacked = await decodeDirectQrSyncHash(hashPart);
+  assert.equal(unpacked.habits[0].title, 'Read');
 });
 
 test('fresh workspace starts completely empty while opt-in sample data is populated', () => {

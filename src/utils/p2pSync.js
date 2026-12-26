@@ -16,14 +16,16 @@ import { createSyncPayload } from './sync.js';
 
 export const OTP_TTL_MS = 5 * 60 * 1000;
 export const MAX_PAIRED_DEVICES = 2;
+export const SYNC_PROTOCOL_VERSION = 'v5';
 
 export const DEFAULT_MQTT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
 ];
 
-const CHUNK_SIZE = 8000; // Safe chunk size for public MQTT brokers
-const LOOKUP_TIMEOUT_MS = 25000;
+const CHUNK_SIZE = 8000;
+const LOOKUP_TIMEOUT_MS = 30000;
+const PING_INTERVAL_MS = 2000;
 
 export function generateOtpCode() {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -281,6 +283,7 @@ export async function startHostPairingSession({
   let transferStarted = false;
   let client = null;
   let expiryTimer = null;
+  let announceTimer = null;
 
   const publishJson = (topic, obj, opts) => {
     try {
@@ -302,6 +305,7 @@ export async function startHostPairingSession({
     if (closed) return;
     closed = true;
     if (expiryTimer) clearTimeout(expiryTimer);
+    if (announceTimer) clearInterval(announceTimer);
     if (announceClose) {
       clearRetainedReady();
       publishJson(msgTopic, { type: 'closed', sessionId });
@@ -360,6 +364,7 @@ export async function startHostPairingSession({
   try {
     const conn = await connectFirstAvailableBroker(brokers, {
       wsHeaders,
+      connectTimeoutMs: 5000,
       onMessage: ({ topic, payload }) => {
         if (closed || topic !== msgTopic || !payload) return;
         let msg;
@@ -368,7 +373,22 @@ export async function startHostPairingSession({
         } catch {
           return;
         }
-        if (!msg || msg.sessionId !== sessionId) return;
+        if (!msg) return;
+
+        // Respond immediately to live receiver pings (doesn't rely on broker RETAIN support!)
+        if (msg.type === 'ping_host' && msg.deviceId) {
+          publishJson(msgTopic, {
+            type: 'host_ready',
+            sessionId,
+            targetDeviceId: msg.deviceId,
+            pubKey: hostPubB64,
+            createdAt: Date.now(),
+            expiresAt,
+          });
+          return;
+        }
+
+        if (msg.sessionId !== sessionId) return;
 
         if (msg.type === 'join' && msg.deviceId && msg.pubKey) {
           // Strict 2-device limit (Host + first Receiver)
@@ -429,18 +449,31 @@ export async function startHostPairingSession({
     client = conn.client;
     const pairUrl = buildPairUrl(otp, token, conn.brokerIndex);
 
+    const announceHostReady = () => {
+      publishJson(
+        readyTopic,
+        {
+          type: 'host_ready',
+          sessionId,
+          pubKey: hostPubB64,
+          createdAt: Date.now(),
+          expiresAt,
+        },
+        { retain: true }
+      );
+    };
+
     client.subscribe(msgTopic);
-    client.publish(
-      readyTopic,
-      JSON.stringify({
-        type: 'host_ready',
-        sessionId,
-        pubKey: hostPubB64,
-        createdAt: Date.now(),
-        expiresAt,
-      }),
-      { retain: true }
-    );
+    await sleep(150);
+    if (closed) {
+      client.close();
+      return { destroy: () => {} };
+    }
+    announceHostReady();
+    // Periodically refresh retained host_ready in case a public broker cluster drops retained state
+    announceTimer = setInterval(() => {
+      if (!closed && !pairedDeviceId) announceHostReady();
+    }, 8000);
 
     onReady?.({
       otp,
@@ -508,11 +541,14 @@ export async function startReceiverPairingSession({
   const clients = [];
   const transfers = new Map();
   let lookupTimer = null;
+  let pingTimer = null;
+  let pingAttempt = 0;
 
   const destroy = () => {
     if (closed) return;
     closed = true;
     if (lookupTimer) clearTimeout(lookupTimer);
+    if (pingTimer) clearInterval(pingTimer);
     for (const c of clients) {
       try {
         c.close();
@@ -594,6 +630,7 @@ export async function startReceiverPairingSession({
     try {
       const client = await connectMqttWs(brokerUrl, {
         clientId: `cad_${generateRandomHex(7)}`,
+        connectTimeoutMs: 5000,
         wsHeaders,
         onMessage: async ({ topic, payload }) => {
           if (closed || !payload) return;
@@ -604,19 +641,25 @@ export async function startReceiverPairingSession({
             return;
           }
 
-          if (topic === readyTopic && msg?.type === 'host_ready' && msg.sessionId && msg.pubKey) {
+          // Accept host_ready either from retained readyTopic OR direct live reply on msgTopic
+          const isHostReadyMsg =
+            msg?.type === 'host_ready' &&
+            msg.sessionId &&
+            msg.pubKey &&
+            (topic === readyTopic ||
+              (topic === msgTopic && (!msg.targetDeviceId || msg.targetDeviceId === deviceId)));
+
+          if (isHostReadyMsg) {
             if (joined || msg.expiresAt <= Date.now()) return;
             joined = true;
             activeSessionId = msg.sessionId;
             activeClient = client;
             if (lookupTimer) clearTimeout(lookupTimer);
+            if (pingTimer) clearInterval(pingTimer);
 
             try {
               const hostPub = await importPublicKeyB64(msg.pubKey);
               aesKey = await deriveSharedAesKey(receiverKeys.privateKey, hostPub);
-              client.subscribe(msgTopic);
-              await sleep(120);
-              if (closed) return;
               onStatus?.(
                 token
                   ? 'Paired (2/2 devices)! Decrypting incoming snapshot…'
@@ -666,11 +709,35 @@ export async function startReceiverPairingSession({
 
       anyConnected = true;
       clients.push(client);
+      // Subscribe to BOTH msgTopic (for live ping_host replies) and readyTopic (for retained state)
+      client.subscribe(msgTopic);
       client.subscribe(readyTopic);
+      await sleep(180);
+      if (closed || joined) break;
 
-      // Give this broker a moment to deliver any retained host_ready before trying fallback broker
-      await sleep(1400);
+      const sendPing = () => {
+        if (closed || joined) return;
+        pingAttempt += 1;
+        try {
+          client.publish(msgTopic, JSON.stringify({ type: 'ping_host', deviceId }));
+        } catch {
+          // Ignore
+        }
+        if (pingAttempt > 1) {
+          onStatus?.(`Searching for OTP ${formatOtpDisplay(cleanOtp)} (ping ${pingAttempt})…`);
+        }
+      };
+
+      sendPing();
+      pingTimer = setInterval(sendPing, PING_INTERVAL_MS);
+
+      // Give this broker up to 4.5s to answer before trying fallback broker
+      await sleep(4500);
       if (joined) break;
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
     } catch {
       // Try next broker
     }
