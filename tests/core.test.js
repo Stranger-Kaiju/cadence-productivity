@@ -58,6 +58,8 @@ import {
   createSyncPayload,
   decodeDirectQrSyncHash,
   decodeSyncInput,
+  formatMergeSummaryMessage,
+  mergeWorkspaceStates,
 } from '../src/utils/sync.js';
 
 test('date helpers compute day differences across month/year boundaries cleanly', () => {
@@ -406,4 +408,213 @@ test('E2EE sync derives deterministic topics, encrypts/decrypts via ECDH AES-GCM
     cipherB64: chunks.join(''),
   });
   assert.deepEqual(decrypted, sample);
+});
+
+test('Smart Two-Way Merge combines entries, streaks, classes, and rewards without double-counting', () => {
+  const local = {
+    habits: [
+      {
+        id: 'h_shared',
+        title: 'Read 20 min',
+        type: 'build',
+        completedDates: ['2026-12-20', '2026-12-21'],
+        frozenDates: ['2026-12-19'],
+        longestStreak: 3,
+        updatedAt: '2026-12-21T10:00:00.000Z',
+      },
+      {
+        id: 'h_local_only',
+        title: 'Stretch',
+        type: 'build',
+        completedDates: ['2026-12-22'],
+        frozenDates: [],
+        longestStreak: 1,
+      },
+      {
+        id: 'q_shared',
+        title: 'No Doomscrolling',
+        type: 'quit',
+        streakStartDate: '2026-12-15',
+        lastRelapsedDate: null,
+        relapsedDates: [],
+        longestStreak: 6,
+      },
+    ],
+    tasks: [
+      { id: 't_local', title: 'Laptop task', priority: 'high', completed: false },
+      { id: 't_tie', title: 'Submit lab', priority: 'medium', completed: false },
+      { id: 't_edited', title: 'Old title', priority: 'low', completed: false, updatedAt: '2026-12-20T09:00:00.000Z' },
+    ],
+    events: [
+      { id: 'e_local', entryType: 'event', title: 'Study Group', date: '2026-12-26' },
+    ],
+    courses: [
+      {
+        id: 'c_shared',
+        code: 'CS201',
+        name: 'Algorithms',
+        slots: [{ id: 's1', dayOfWeek: 1, startTime: '09:00', endTime: '10:00' }],
+      },
+    ],
+    attendance: [
+      { key: '2026-12-20__c_shared__s1', status: 'absent', caughtUp: false, updatedAt: '2026-12-20T10:00:00.000Z' },
+      { key: '2026-12-21__c_shared__s1', status: 'absent', caughtUp: false, updatedAt: '2026-12-21T10:00:00.000Z' },
+    ],
+    assessments: [
+      { id: 'a_tie', title: 'Quiz 1', status: 'pending' },
+    ],
+    rewards: {
+      xp: 35, // 20 shared + 15 local
+      gems: 20, // 5 shared + 5 local + 10 badge bonus (base)
+      streakFreezes: 1,
+      activeTheme: 'indigo',
+      unlockedThemes: ['indigo', 'emerald'],
+      activeTitle: 'Focused Builder',
+      unlockedTitles: ['Focused Builder'],
+      awardedKeys: {
+        'habit:h_shared:2026-12-21': { xp: 20, gems: 5 },
+        'task:t_local': { xp: 15, gems: 5 },
+      },
+      unlockedBadges: ['first_xp'],
+    },
+    prefs: { userName: '', activeTab: 'overview', onboardingCompleted: false },
+  };
+
+  const incoming = {
+    habits: [
+      {
+        id: 'h_shared',
+        title: 'Read 20 min',
+        type: 'build',
+        completedDates: ['2026-12-21', '2026-12-22'],
+        frozenDates: ['2026-12-18'],
+        longestStreak: 5,
+        updatedAt: '2026-12-22T08:00:00.000Z',
+      },
+      {
+        id: 'h_phone_only',
+        title: 'Hydrate',
+        type: 'build',
+        completedDates: ['2026-12-22'],
+        frozenDates: [],
+        longestStreak: 1,
+      },
+      {
+        id: 'q_shared',
+        title: 'No Doomscrolling',
+        type: 'quit',
+        streakStartDate: '2026-12-22',
+        lastRelapsedDate: '2026-12-22',
+        relapsedDates: ['2026-12-22'],
+        longestStreak: 8,
+      },
+    ],
+    tasks: [
+      { id: 't_phone', title: 'Phone task', priority: 'medium', completed: false },
+      { id: 't_tie', title: 'Submit lab', priority: 'medium', completed: true },
+      { id: 't_edited', title: 'Updated title', priority: 'high', completed: true, updatedAt: '2026-12-22T12:00:00.000Z' },
+    ],
+    events: [
+      { id: 'r_phone', entryType: 'reminder', category: 'birthday', title: "Alex's Birthday", date: '2026-12-28', repeatYearly: true },
+    ],
+    courses: [
+      {
+        id: 'c_shared',
+        code: 'CS201',
+        name: 'Algorithms',
+        slots: [
+          { id: 's1', dayOfWeek: 1, startTime: '09:00', endTime: '10:00' },
+          { id: 's2', dayOfWeek: 3, startTime: '11:00', endTime: '12:00' },
+        ],
+      },
+      { id: 'c_phone', code: 'MA204', name: 'Linear Algebra', slots: [] },
+    ],
+    attendance: [
+      { key: '2026-12-20__c_shared__s1', status: 'absent', caughtUp: true, updatedAt: '2026-12-20T10:00:00.000Z' },
+      { key: '2026-12-21__c_shared__s1', status: 'present', caughtUp: true, updatedAt: '2026-12-22T10:00:00.000Z' },
+      { key: '2026-12-22__c_shared__s1', status: 'present', caughtUp: true, updatedAt: '2026-12-22T11:00:00.000Z' },
+    ],
+    assessments: [
+      { id: 'a_tie', title: 'Quiz 1', status: 'completed' },
+      { id: 'a_phone', title: 'Final Project', status: 'pending' },
+    ],
+    rewards: {
+      xp: 45, // 20 shared + 25 phone
+      gems: 28, // 5 shared + 8 phone + 15 badge bonus (base)
+      streakFreezes: 2,
+      activeTheme: 'amber',
+      unlockedThemes: ['indigo', 'amber'],
+      activeTitle: 'Streak Apprentice',
+      unlockedTitles: ['Focused Builder', 'Streak Apprentice'],
+      awardedKeys: {
+        'habit:h_shared:2026-12-21': { xp: 20, gems: 5 },
+        'task:t_phone': { xp: 25, gems: 8 },
+      },
+      unlockedBadges: ['first_xp', 'streak_3'],
+    },
+    prefs: { userName: 'Kaiju', activeTab: 'college', onboardingCompleted: true },
+  };
+
+  const { merged, summary } = mergeWorkspaceStates(local, incoming);
+
+  // Habits: both unique habits kept, shared history unioned
+  assert.equal(merged.habits.length, 4);
+  const sharedBuild = merged.habits.find((h) => h.id === 'h_shared');
+  assert.deepEqual(sharedBuild.completedDates, ['2026-12-20', '2026-12-21', '2026-12-22']);
+  assert.deepEqual(sharedBuild.frozenDates, ['2026-12-18', '2026-12-19']);
+  assert.equal(sharedBuild.longestStreak, 5);
+
+  const sharedQuit = merged.habits.find((h) => h.id === 'q_shared');
+  assert.equal(sharedQuit.lastRelapsedDate, '2026-12-22');
+  assert.equal(sharedQuit.streakStartDate, '2026-12-22');
+  assert.deepEqual(sharedQuit.relapsedDates, ['2026-12-22']);
+  assert.equal(sharedQuit.longestStreak, 8);
+
+  // Tasks: unique entries preserved, tie keeps completed, newer updatedAt wins
+  assert.equal(merged.tasks.length, 4);
+  assert.equal(merged.tasks.find((t) => t.id === 't_tie').completed, true);
+  assert.equal(merged.tasks.find((t) => t.id === 't_edited').title, 'Updated title');
+
+  // Events & Reminders
+  assert.equal(merged.events.length, 2);
+
+  // Courses union slots by slot.id
+  assert.equal(merged.courses.length, 2);
+  assert.equal(merged.courses.find((c) => c.id === 'c_shared').slots.length, 2);
+
+  // Attendance: both-absent preserves caughtUp, newer updatedAt wins status change
+  assert.equal(merged.attendance.length, 3);
+  assert.equal(merged.attendance.find((r) => r.key === '2026-12-20__c_shared__s1').caughtUp, true);
+  assert.equal(merged.attendance.find((r) => r.key === '2026-12-21__c_shared__s1').status, 'present');
+
+  // Assessments: tie prefers completed
+  assert.equal(merged.assessments.length, 2);
+  assert.equal(merged.assessments.find((a) => a.id === 'a_tie').status, 'completed');
+
+  // Rewards: shared awardedKey NOT double-counted (20 + 15 + 25 = 60 XP)
+  assert.equal(merged.rewards.xp, 60);
+  // Gems: max(10, 15) base + (5 + 5 + 8) awarded = 33
+  assert.equal(merged.rewards.gems, 33);
+  assert.equal(merged.rewards.streakFreezes, 2);
+  assert.deepEqual(merged.rewards.unlockedThemes, ['amber', 'emerald', 'indigo']);
+  assert.deepEqual(merged.rewards.unlockedBadges, ['first_xp', 'streak_3']);
+
+  // Prefs: keeps local activeTab, fills missing userName, stays onboarded
+  assert.equal(merged.prefs.activeTab, 'overview');
+  assert.equal(merged.prefs.userName, 'Kaiju');
+  assert.equal(merged.prefs.onboardingCompleted, true);
+
+  // Summary counts & message
+  assert.deepEqual(summary, {
+    addedHabits: 1,
+    addedTasks: 1,
+    addedEvents: 1,
+    addedCourses: 1,
+    addedAttendance: 1,
+    addedAssessments: 1,
+    totalAdded: 6,
+  });
+  const msg = formatMergeSummaryMessage(summary);
+  assert.match(msg, /Smart merged! Added 1 habit, 1 task, 1 event\/reminder, 1 course, 1 attendance log, 1 deadline/);
+  assert.match(formatMergeSummaryMessage({ totalAdded: 0 }), /no brand-new items added/);
 });

@@ -53,6 +53,262 @@ export function applyDecodedSyncData(data) {
   return importAllState(data);
 }
 
+function uniqueSortedStrings(a = [], b = []) {
+  return Array.from(new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])])).sort();
+}
+
+function pickNewerRecord(localItem, incomingItem, tieBreaker) {
+  const lt = localItem?.updatedAt || '';
+  const it = incomingItem?.updatedAt || '';
+  if (lt && it && lt !== it) {
+    return lt > it ? localItem : incomingItem;
+  }
+  if (it && !lt) return incomingItem;
+  if (lt && !it) return localItem;
+  return tieBreaker ? tieBreaker(localItem, incomingItem) : incomingItem;
+}
+
+function sumAwardedField(awardedKeys = {}, field) {
+  let total = 0;
+  for (const entry of Object.values(awardedKeys || {})) {
+    total += Number(entry?.[field]) || 0;
+  }
+  return total;
+}
+
+function mergeHabitRecord(localHabit, incomingHabit) {
+  const base = pickNewerRecord(localHabit, incomingHabit, (_l, inc) => inc);
+  if (base.type === 'quit' || (localHabit.type === 'quit' && incomingHabit.type === 'quit')) {
+    const relapsedDates = uniqueSortedStrings(localHabit.relapsedDates, incomingHabit.relapsedDates);
+    const lRel = localHabit.lastRelapsedDate || '';
+    const iRel = incomingHabit.lastRelapsedDate || '';
+    const lastRelapsedDate = lRel >= iRel ? (lRel || null) : iRel;
+
+    let streakStartDate = localHabit.streakStartDate || incomingHabit.streakStartDate;
+    if (lRel > iRel) {
+      streakStartDate = localHabit.streakStartDate;
+    } else if (iRel > lRel) {
+      streakStartDate = incomingHabit.streakStartDate;
+    } else if (localHabit.streakStartDate && incomingHabit.streakStartDate) {
+      streakStartDate =
+        localHabit.streakStartDate <= incomingHabit.streakStartDate
+          ? localHabit.streakStartDate
+          : incomingHabit.streakStartDate;
+    }
+
+    return {
+      ...base,
+      relapsedDates,
+      lastRelapsedDate,
+      streakStartDate,
+      longestStreak: Math.max(localHabit.longestStreak || 0, incomingHabit.longestStreak || 0),
+    };
+  }
+
+  return {
+    ...base,
+    completedDates: uniqueSortedStrings(localHabit.completedDates, incomingHabit.completedDates),
+    frozenDates: uniqueSortedStrings(localHabit.frozenDates, incomingHabit.frozenDates),
+    longestStreak: Math.max(localHabit.longestStreak || 0, incomingHabit.longestStreak || 0),
+  };
+}
+
+function mergeByKey(localList = [], incomingList = [], keyFn, mergeFn) {
+  const map = new Map();
+  for (const item of Array.isArray(localList) ? localList : []) {
+    const k = keyFn(item);
+    if (k !== undefined && k !== null && k !== '') map.set(k, item);
+  }
+  let added = 0;
+  for (const inc of Array.isArray(incomingList) ? incomingList : []) {
+    const k = keyFn(inc);
+    if (k === undefined || k === null || k === '') continue;
+    if (!map.has(k)) {
+      map.set(k, inc);
+      added += 1;
+    } else {
+      map.set(k, mergeFn(map.get(k), inc));
+    }
+  }
+  return { items: Array.from(map.values()), added };
+}
+
+function mergeCourseRecord(localCourse, incomingCourse) {
+  const base = pickNewerRecord(localCourse, incomingCourse);
+  const mergedSlots = mergeByKey(
+    localCourse.slots || [],
+    incomingCourse.slots || [],
+    (s) => s.id,
+    (l, inc) => pickNewerRecord(l, inc)
+  );
+  return {
+    ...base,
+    slots: mergedSlots.items,
+  };
+}
+
+function mergeRewards(localRewards = {}, incomingRewards = {}) {
+  const localKeys = localRewards.awardedKeys || {};
+  const incomingKeys = incomingRewards.awardedKeys || {};
+  const mergedKeys = { ...localKeys, ...incomingKeys };
+
+  const localBaseXp = Math.max(0, (localRewards.xp || 0) - sumAwardedField(localKeys, 'xp'));
+  const incomingBaseXp = Math.max(0, (incomingRewards.xp || 0) - sumAwardedField(incomingKeys, 'xp'));
+  const xp = Math.max(localBaseXp, incomingBaseXp) + sumAwardedField(mergedKeys, 'xp');
+
+  const localBaseGems = Math.max(0, (localRewards.gems || 0) - sumAwardedField(localKeys, 'gems'));
+  const incomingBaseGems = Math.max(0, (incomingRewards.gems || 0) - sumAwardedField(incomingKeys, 'gems'));
+  const gems = Math.max(localBaseGems, incomingBaseGems) + sumAwardedField(mergedKeys, 'gems');
+
+  return {
+    ...localRewards,
+    xp,
+    gems,
+    streakFreezes: Math.max(localRewards.streakFreezes || 0, incomingRewards.streakFreezes || 0),
+    activeTheme: localRewards.activeTheme || incomingRewards.activeTheme || 'indigo',
+    unlockedThemes: uniqueSortedStrings(
+      localRewards.unlockedThemes || ['indigo'],
+      incomingRewards.unlockedThemes || ['indigo']
+    ),
+    activeTitle: localRewards.activeTitle || incomingRewards.activeTitle || 'Focused Builder',
+    unlockedTitles: uniqueSortedStrings(
+      localRewards.unlockedTitles || ['Focused Builder'],
+      incomingRewards.unlockedTitles || ['Focused Builder']
+    ),
+    awardedKeys: mergedKeys,
+    unlockedBadges: uniqueSortedStrings(
+      localRewards.unlockedBadges || [],
+      incomingRewards.unlockedBadges || []
+    ),
+  };
+}
+
+/**
+ * Pure two-way Smart Merge combining new items and streak history from both devices
+ * without overwriting entries that only exist on one device.
+ */
+export function mergeWorkspaceStates(localState, incomingData) {
+  const habitsRes = mergeByKey(
+    localState.habits,
+    incomingData.habits,
+    (h) => h.id,
+    mergeHabitRecord
+  );
+
+  const tasksRes = mergeByKey(
+    localState.tasks,
+    incomingData.tasks,
+    (t) => t.id,
+    (l, inc) => {
+      const picked = pickNewerRecord(l, inc, (a, b) => ({
+        ...b,
+        completed: Boolean(a.completed || b.completed),
+      }));
+      return picked;
+    }
+  );
+
+  const eventsRes = mergeByKey(
+    localState.events,
+    incomingData.events,
+    (e) => e.id,
+    (l, inc) => pickNewerRecord(l, inc)
+  );
+
+  const coursesRes = mergeByKey(
+    localState.courses,
+    incomingData.courses,
+    (c) => c.id,
+    mergeCourseRecord
+  );
+
+  const attendanceRes = mergeByKey(
+    localState.attendance,
+    incomingData.attendance,
+    (r) => r.key,
+    (l, inc) => {
+      const picked = pickNewerRecord(l, inc);
+      if (picked.status === 'absent' && l.status === 'absent' && inc.status === 'absent') {
+        return { ...picked, caughtUp: Boolean(l.caughtUp || inc.caughtUp) };
+      }
+      return picked;
+    }
+  );
+
+  const assessmentsRes = mergeByKey(
+    localState.assessments,
+    incomingData.assessments,
+    (a) => a.id,
+    (l, inc) =>
+      pickNewerRecord(l, inc, (a, b) =>
+        a.status === 'completed' || b.status === 'completed'
+          ? { ...b, status: 'completed' }
+          : b
+      )
+  );
+
+  const rewards = mergeRewards(localState.rewards, incomingData.rewards);
+  const localPrefs = localState.prefs || {};
+  const incPrefs = incomingData.prefs || {};
+  const prefs = {
+    ...incPrefs,
+    ...localPrefs,
+    userName: localPrefs.userName || incPrefs.userName || '',
+    onboardingCompleted: true,
+  };
+
+  const summary = {
+    addedHabits: habitsRes.added,
+    addedTasks: tasksRes.added,
+    addedEvents: eventsRes.added,
+    addedCourses: coursesRes.added,
+    addedAttendance: attendanceRes.added,
+    addedAssessments: assessmentsRes.added,
+    totalAdded:
+      habitsRes.added +
+      tasksRes.added +
+      eventsRes.added +
+      coursesRes.added +
+      attendanceRes.added +
+      assessmentsRes.added,
+  };
+
+  return {
+    merged: {
+      habits: habitsRes.items,
+      tasks: tasksRes.items,
+      events: eventsRes.items,
+      courses: coursesRes.items,
+      attendance: attendanceRes.items,
+      assessments: assessmentsRes.items,
+      rewards,
+      prefs,
+    },
+    summary,
+  };
+}
+
+export function applyMergedSyncData(localState, incomingData) {
+  const { merged, summary } = mergeWorkspaceStates(localState, incomingData);
+  const saved = importAllState(merged);
+  return { state: saved, summary };
+}
+
+export function formatMergeSummaryMessage(summary) {
+  if (!summary) return 'Merged successfully!';
+  const parts = [];
+  if (summary.addedHabits) parts.push(`${summary.addedHabits} habit${summary.addedHabits > 1 ? 's' : ''}`);
+  if (summary.addedTasks) parts.push(`${summary.addedTasks} task${summary.addedTasks > 1 ? 's' : ''}`);
+  if (summary.addedEvents) parts.push(`${summary.addedEvents} event/reminder${summary.addedEvents > 1 ? 's' : ''}`);
+  if (summary.addedCourses) parts.push(`${summary.addedCourses} course${summary.addedCourses > 1 ? 's' : ''}`);
+  if (summary.addedAttendance) parts.push(`${summary.addedAttendance} attendance log${summary.addedAttendance > 1 ? 's' : ''}`);
+  if (summary.addedAssessments) parts.push(`${summary.addedAssessments} deadline${summary.addedAssessments > 1 ? 's' : ''}`);
+  if (parts.length === 0) {
+    return 'Smart merged! Streaks, progress & existing entries combined (no brand-new items added).';
+  }
+  return `Smart merged! Added ${parts.join(', ')} while keeping your existing entries.`;
+}
+
 export function downloadBackupJson(state) {
   const payload = JSON.stringify(createSyncPayload(state), null, 2);
   const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });

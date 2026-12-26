@@ -77,5 +77,6 @@ Clicking **Update Now** switches to the latest code in one click while keeping *
    - An **Instant Offline QR** (when your workspace compresses into a single QR code — scans straight into your phone with no relay needed!).
    - A **6-digit live OTP** (end-to-end encrypted with ECDH P-256 + AES-256-GCM over WSS, locked to **2 devices max**).
 3. On the receiver, either scan the QR with your phone camera or tap **Sync → Enter OTP**.
-4. Confirm **Send Data Now** (on sender) → **Accept & Replace Data** (on receiver).
-5. **Offline fallback:** Tap **File Backup** inside Sync to export/import `.json` backups anytime.
+4. Confirm **Send Data Now** (on sender) → **Smart Merge (Keep Both)** (on receiver) so new habits, tasks, reminders, classes, and XP from both devices are combined without overwriting existing entries. *(Use **Replace All** only if you intentionally want a clean mirror.)*
+5. **Offline fallback:** Tap **File Backup** inside Sync to export/import `.json` backups anytime — **Merge .json** and **Smart Merge Code** also combine both devices cleanly.
+6. **Heads-up:** Since Cadence is currently 100% local (`localStorage`, no cloud server yet), new entries won't appear automatically on the other device in real time — just tap **Sync → Smart Merge (Keep Both)** whenever you want to combine progress across laptop and phone.

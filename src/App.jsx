@@ -54,9 +54,11 @@ import {
 } from './utils/streaks.js';
 import {
   applyDecodedSyncData,
+  applyMergedSyncData,
   clearSyncHashFromUrl,
   decodeDirectQrSyncHash,
   decodeSyncInput,
+  formatMergeSummaryMessage,
 } from './utils/sync.js';
 import { parsePairHash } from './utils/p2pSync.js';
 
@@ -249,6 +251,7 @@ export function App() {
 
   // Habit handlers
   const handleAddHabit = (payload) => {
+    const nowIso = new Date().toISOString();
     const newHabit =
       payload.type === 'quit'
         ? {
@@ -257,6 +260,7 @@ export function App() {
             type: 'quit',
             reminderTime: payload.reminderTime || '20:00',
             createdAt: todayStr,
+            updatedAt: nowIso,
             streakStartDate: payload.streakStartDate || todayStr,
             lastRelapsedDate: null,
             relapsedDates: [],
@@ -268,6 +272,7 @@ export function App() {
             type: 'build',
             reminderTime: payload.reminderTime || '09:00',
             createdAt: todayStr,
+            updatedAt: nowIso,
             completedDates: [],
             frozenDates: [],
             longestStreak: 0,
@@ -277,10 +282,11 @@ export function App() {
   };
 
   const handleUpdateHabit = (id, updates) => {
+    const nowIso = new Date().toISOString();
     setHabits((prev) =>
       prev.map((h) => {
         if (h.id !== id) return h;
-        const next = { ...h, ...updates };
+        const next = { ...h, ...updates, updatedAt: nowIso };
         if (updates.type && updates.type !== h.type) {
           if (updates.type === 'quit') {
             return {
@@ -311,8 +317,9 @@ export function App() {
     if (!target) return;
     const wasDone = Array.isArray(target.completedDates) && target.completedDates.includes(todayStr);
 
+    const nowIso = new Date().toISOString();
     setHabits((prev) =>
-      prev.map((h) => (h.id === id ? toggleBuildCheckIn(h, todayStr) : h))
+      prev.map((h) => (h.id === id ? { ...toggleBuildCheckIn(h, todayStr), updatedAt: nowIso } : h))
     );
 
     const rewardKey = `habit:${id}:${todayStr}`;
@@ -324,15 +331,17 @@ export function App() {
   };
 
   const handleRelapseQuitHabit = (id) => {
+    const nowIso = new Date().toISOString();
     setHabits((prev) =>
-      prev.map((h) => (h.id === id ? applyQuitRelapse(h, todayStr) : h))
+      prev.map((h) => (h.id === id ? { ...applyQuitRelapse(h, todayStr), updatedAt: nowIso } : h))
     );
   };
 
   const handleFreezeHabit = (habitId, dateStr) => {
     if ((rewards.streakFreezes || 0) <= 0) return;
+    const nowIso = new Date().toISOString();
     setHabits((prev) =>
-      prev.map((h) => (h.id === habitId ? applyFreezeToHabit(h, dateStr, todayStr) : h))
+      prev.map((h) => (h.id === habitId ? { ...applyFreezeToHabit(h, dateStr, todayStr), updatedAt: nowIso } : h))
     );
     setRewards((prev) => ({
       ...prev,
@@ -343,6 +352,7 @@ export function App() {
 
   // Task handlers
   const handleAddTask = ({ title, priority, dueDate }) => {
+    const nowIso = new Date().toISOString();
     setTasks((prev) => [
       {
         id: createId('task'),
@@ -350,23 +360,26 @@ export function App() {
         priority: priority || 'medium',
         dueDate: dueDate || '',
         completed: false,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       },
       ...prev,
     ]);
   };
 
   const handleUpdateTask = (id, updates) => {
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...updates } : t)));
+    const nowIso = new Date().toISOString();
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...updates, updatedAt: nowIso } : t)));
   };
 
   const handleToggleTask = (id) => {
     const target = tasks.find((t) => t.id === id);
     if (!target) return;
     const nextDone = !target.completed;
+    const nowIso = new Date().toISOString();
 
     setTasks((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, completed: nextDone } : t))
+      prev.map((t) => (t.id === id ? { ...t, completed: nextDone, updatedAt: nowIso } : t))
     );
 
     const key = `task:${id}`;
@@ -385,9 +398,10 @@ export function App() {
 
   // Calendar Event & Reminder handlers
   const handleSaveEvent = (payload) => {
+    const nowIso = new Date().toISOString();
     if (payload.id) {
       setEvents((prev) =>
-        prev.map((evt) => (evt.id === payload.id ? { ...evt, ...payload } : evt))
+        prev.map((evt) => (evt.id === payload.id ? { ...evt, ...payload, updatedAt: nowIso } : evt))
       );
     } else {
       setEvents((prev) => [
@@ -403,6 +417,7 @@ export function App() {
           category: payload.category || 'personal',
           repeatYearly: Boolean(payload.repeatYearly),
           notes: payload.notes || '',
+          updatedAt: nowIso,
         },
       ]);
     }
@@ -414,14 +429,15 @@ export function App() {
 
   // College handlers
   const handleSaveCourse = (payload) => {
+    const nowIso = new Date().toISOString();
     if (payload.id) {
       setCourses((prev) =>
-        prev.map((c) => (c.id === payload.id ? { ...c, ...payload } : c))
+        prev.map((c) => (c.id === payload.id ? { ...c, ...payload, updatedAt: nowIso } : c))
       );
     } else {
       setCourses((prev) => [
         ...prev,
-        { ...payload, id: createId('crs') },
+        { ...payload, id: createId('crs'), updatedAt: nowIso },
       ]);
     }
   };
@@ -459,19 +475,22 @@ export function App() {
   };
 
   const handleMarkAbsenceCaughtUp = (key) => {
+    const nowIso = new Date().toISOString();
     setAttendance((prev) =>
-      prev.map((r) => (r.key === key ? { ...r, caughtUp: true } : r))
+      prev.map((r) => (r.key === key ? { ...r, caughtUp: true, updatedAt: nowIso } : r))
     );
     applyRewardDelta(`catchup:${key}`, 10, 4, 'Caught Up On Class');
   };
 
   const handleSaveAssessment = (payload) => {
+    const nowIso = new Date().toISOString();
     setAssessments((prev) => [
       {
         id: createId('asmt'),
         ...payload,
         status: 'pending',
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       },
       ...prev,
     ]);
@@ -481,10 +500,11 @@ export function App() {
     const item = assessments.find((a) => a.id === id);
     if (!item) return;
     const nextCompleted = item.status !== 'completed';
+    const nowIso = new Date().toISOString();
     setAssessments((prev) =>
       prev.map((a) =>
         a.id === id
-          ? { ...a, status: nextCompleted ? 'completed' : 'pending' }
+          ? { ...a, status: nextCompleted ? 'completed' : 'pending', updatedAt: nowIso }
           : a
       )
     );
@@ -712,10 +732,39 @@ export function App() {
                 Sync Snapshot Detected in Link
               </strong>
               <p className="mt-0.5 text-indigo-200/80">
-                Import habits, tasks, college courses, and rewards from this shared link?
+                Smart Merge combines new entries from both devices without overwriting existing ones.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const { state: mergedState, summary } = applyMergedSyncData(
+                    stateSnapshot,
+                    pendingSyncBanner
+                  );
+                  handleRestoreSyncedState(mergedState);
+                  setPendingSyncBanner(null);
+                  clearSyncHashFromUrl();
+                  showRewardFeedback(formatMergeSummaryMessage(summary));
+                }}
+                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
+              >
+                Smart Merge (Keep Both)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const restored = applyDecodedSyncData(pendingSyncBanner);
+                  handleRestoreSyncedState(restored);
+                  setPendingSyncBanner(null);
+                  clearSyncHashFromUrl();
+                  showRewardFeedback('Replaced local data with shared snapshot.');
+                }}
+                className="rounded-lg border border-indigo-400/50 px-3 py-1.5 font-medium text-indigo-100"
+              >
+                Replace All
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -725,19 +774,6 @@ export function App() {
                 className="rounded-lg border border-zinc-600 px-3 py-1.5 text-zinc-300"
               >
                 Dismiss
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const restored = applyDecodedSyncData(pendingSyncBanner);
-                  handleRestoreSyncedState(restored);
-                  setPendingSyncBanner(null);
-                  clearSyncHashFromUrl();
-                  showRewardFeedback('Synced data imported successfully!');
-                }}
-                className="accent-btn rounded-lg px-3.5 py-1.5 font-semibold"
-              >
-                Import Data
               </button>
             </div>
           </div>
