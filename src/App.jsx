@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BellRing, Sparkles, X } from 'lucide-react';
+import { AppFooter } from './components/AppFooter.jsx';
 import { CalendarView } from './components/CalendarView.jsx';
 import { HabitTracker } from './components/HabitTracker.jsx';
 import { Header } from './components/Header.jsx';
@@ -7,10 +8,12 @@ import { NavBar } from './components/NavBar.jsx';
 import { StreakAlertBanner } from './components/StreakAlertBanner.jsx';
 import { TodaysFocus } from './components/TodaysFocus.jsx';
 import { TodoList } from './components/TodoList.jsx';
+import { UpdateBanner } from './components/UpdateBanner.jsx';
 import { CollegeHub } from './features/college/CollegeHub.jsx';
 import { WelcomeOnboarding } from './features/onboarding/WelcomeOnboarding.jsx';
 import { RewardsHub } from './features/rewards/RewardsHub.jsx';
 import { SyncModal } from './features/sync/SyncModal.jsx';
+import { useAppUpdater } from './hooks/useAppUpdater.js';
 import { useNotifications } from './hooks/useNotifications.js';
 import { usePwaInstall } from './hooks/usePwaInstall.js';
 import {
@@ -192,6 +195,24 @@ export function App() {
     });
 
   const { canInstall, isInstalled, promptInstall } = usePwaInstall();
+  const updater = useAppUpdater();
+
+  // Support PWA manifest app shortcuts (?tab=overview|college|habits|calendar)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const requestedTab = params.get('tab');
+    if (['overview', 'college', 'habits', 'calendar'].includes(requestedTab)) {
+      setPrefs((p) => (p.activeTab === requestedTab ? p : { ...p, activeTab: requestedTab }));
+      params.delete('tab');
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash
+      );
+    }
+  }, []);
 
   const uncheckedAtProtection = useMemo(
     () => getUncheckedHabitsForProtection(habits, todayStr, now),
@@ -728,6 +749,14 @@ export function App() {
           badges={navBadges}
         />
 
+        {updater.updateAvailable && (
+          <UpdateBanner
+            latestVersion={updater.latestVersion}
+            onUpdateNow={updater.applyUpdate}
+            onDismiss={updater.dismissBanner}
+          />
+        )}
+
         <StreakAlertBanner
           uncheckedHabits={uncheckedAtProtection}
           onQuickCheckIn={handleToggleBuildHabit}
@@ -890,6 +919,15 @@ export function App() {
           />
         )}
       </main>
+
+      <AppFooter
+        appVersion={updater.appVersion}
+        checking={updater.checking}
+        statusMessage={updater.statusMessage}
+        hasPendingUpdate={updater.hasPendingUpdate}
+        onCheckUpdates={updater.checkForUpdates}
+        onApplyUpdate={updater.applyUpdate}
+      />
 
       <SyncModal
         isOpen={syncModalOpen}
