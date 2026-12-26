@@ -54,6 +54,7 @@ import {
   clearSyncHashFromUrl,
   decodeSyncInput,
 } from './utils/sync.js';
+import { parsePairHash } from './utils/p2pSync.js';
 
 function syncQuitLongestStreaks(habits, todayStr) {
   let changed = false;
@@ -86,12 +87,21 @@ export function App() {
   const [prefs, setPrefs] = useState(initial.prefs);
 
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [incomingPair, setIncomingPair] = useState(null);
   const [pendingSyncBanner, setPendingSyncBanner] = useState(null);
   const [rewardToast, setRewardToast] = useState(null);
 
-  // Check for incoming #sync=... link on startup
+  // Check for incoming #sync=... or QR #pair=... link on startup
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (window.location.hash.startsWith('#pair=')) {
+      const parsed = parsePairHash(window.location.hash);
+      if (parsed) {
+        setIncomingPair(parsed);
+        setSyncModalOpen(true);
+      }
+      return;
+    }
     if (window.location.hash.startsWith('#sync=')) {
       try {
         const raw = decodeURIComponent(window.location.hash.slice('#sync='.length));
@@ -345,7 +355,7 @@ export function App() {
     setTasks((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Calendar Event handlers
+  // Calendar Event & Reminder handlers
   const handleSaveEvent = (payload) => {
     if (payload.id) {
       setEvents((prev) =>
@@ -355,12 +365,16 @@ export function App() {
       setEvents((prev) => [
         ...prev,
         {
-          id: createId('evt'),
+          id: createId(payload.entryType === 'reminder' ? 'rem' : 'evt'),
+          entryType: payload.entryType || 'event',
           title: payload.title,
           date: payload.date,
-          startTime: payload.startTime,
-          endTime: payload.endTime,
-          reminderTime: payload.reminderTime,
+          startTime: payload.startTime || '',
+          endTime: payload.endTime || '',
+          reminderTime: payload.reminderTime || '09:00',
+          category: payload.category || 'personal',
+          repeatYearly: Boolean(payload.repeatYearly),
+          notes: payload.notes || '',
         },
       ]);
     }
@@ -630,8 +644,12 @@ export function App() {
         />
         <SyncModal
           isOpen={syncModalOpen}
+          incomingPair={incomingPair}
           stateSnapshot={stateSnapshot}
-          onClose={() => setSyncModalOpen(false)}
+          onClose={() => {
+            setSyncModalOpen(false);
+            setIncomingPair(null);
+          }}
           onRestoreState={handleRestoreSyncedState}
           onLoadSampleData={() => handleLoadSampleData()}
           onResetWorkspace={handleResetWorkspace}
@@ -729,17 +747,6 @@ export function App() {
 
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               <div className="space-y-6 lg:col-span-5">
-                <HabitTracker
-                  habits={habits}
-                  todayStr={todayStr}
-                  streakFreezes={rewards.streakFreezes || 0}
-                  onAddHabit={handleAddHabit}
-                  onUpdateHabit={handleUpdateHabit}
-                  onDeleteHabit={handleDeleteHabit}
-                  onToggleBuild={handleToggleBuildHabit}
-                  onRelapseQuit={handleRelapseQuitHabit}
-                  onFreezeHabit={handleFreezeHabit}
-                />
                 <TodoList
                   tasks={tasks}
                   todayStr={todayStr}
@@ -751,6 +758,17 @@ export function App() {
                   onUpdateTask={handleUpdateTask}
                   onToggleTask={handleToggleTask}
                   onDeleteTask={handleDeleteTask}
+                />
+                <HabitTracker
+                  habits={habits}
+                  todayStr={todayStr}
+                  streakFreezes={rewards.streakFreezes || 0}
+                  onAddHabit={handleAddHabit}
+                  onUpdateHabit={handleUpdateHabit}
+                  onDeleteHabit={handleDeleteHabit}
+                  onToggleBuild={handleToggleBuildHabit}
+                  onRelapseQuit={handleRelapseQuitHabit}
+                  onFreezeHabit={handleFreezeHabit}
                 />
               </div>
 
@@ -868,8 +886,12 @@ export function App() {
 
       <SyncModal
         isOpen={syncModalOpen}
+        incomingPair={incomingPair}
         stateSnapshot={stateSnapshot}
-        onClose={() => setSyncModalOpen(false)}
+        onClose={() => {
+          setSyncModalOpen(false);
+          setIncomingPair(null);
+        }}
         onRestoreState={handleRestoreSyncedState}
         onLoadSampleData={() => handleLoadSampleData()}
         onResetWorkspace={handleResetWorkspace}

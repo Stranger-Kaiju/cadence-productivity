@@ -10,6 +10,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import {
+  getCalendarItemsForDate,
+  getReminderCategoryMeta,
+  isReminderItem,
+} from '../utils/calendar.js';
+import {
   ASSESSMENT_KIND_META,
   getClassesForDate,
   makeAttendanceKey,
@@ -54,9 +59,7 @@ export function TodaysFocus({
   const todaysClasses = getClassesForDate(courses, todayStr);
   const attendanceMap = new Map(attendance.map((rec) => [rec.key, rec.status]));
 
-  const todaysEvents = [...events]
-    .filter((e) => e.date === todayStr)
-    .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+  const todaysEvents = getCalendarItemsForDate(events, todayStr);
 
   return (
     <section
@@ -332,12 +335,12 @@ export function TodaysFocus({
           )}
         </div>
 
-        {/* Scheduled Events */}
+        {/* Scheduled Events & Reminders */}
         <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4">
           <div className="mb-2.5 flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300">
               <Calendar className="h-4 w-4 text-indigo-500" />
-              <span>Scheduled Events</span>
+              <span>Events &amp; Reminders</span>
             </div>
             <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-xs font-semibold tabular-nums text-indigo-600 dark:text-indigo-300">
               {todaysEvents.length}
@@ -346,7 +349,7 @@ export function TodaysFocus({
           {todaysEvents.length === 0 ? (
             <div className="space-y-1.5">
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                No events scheduled on today&apos;s calendar.
+                No events or reminders on today&apos;s calendar.
               </p>
               {events.length === 0 && onOpenTab && (
                 <button
@@ -354,24 +357,39 @@ export function TodaysFocus({
                   onClick={() => onOpenTab('calendar')}
                   className="text-xs font-medium text-indigo-500 hover:underline dark:text-indigo-400"
                 >
-                  + Schedule an event
+                  + Add an event or reminder
                 </button>
               )}
             </div>
           ) : (
             <ul className="space-y-1.5">
-              {todaysEvents.slice(0, 4).map((evt) => (
-                <li
-                  key={evt.id}
-                  className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-700 dark:text-zinc-200"
-                >
-                  <span className="truncate font-medium">{evt.title}</span>
-                  <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-[11px] text-indigo-400">
-                    <Clock className="h-3 w-3" />
-                    {formatTime12h(evt.startTime)}
-                  </span>
-                </li>
-              ))}
+              {todaysEvents.slice(0, 4).map((evt) => {
+                const rem = isReminderItem(evt);
+                const cat = rem ? getReminderCategoryMeta(evt.category) : null;
+                return (
+                  <li
+                    key={`${evt.id}-${todayStr}`}
+                    className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-700 dark:text-zinc-200"
+                  >
+                    <span className="flex items-center gap-1.5 truncate font-medium">
+                      {rem && (
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${cat.dot}`} />
+                      )}
+                      <span className="truncate">{evt.title}</span>
+                    </span>
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1 tabular-nums text-[11px] ${
+                        rem ? 'text-pink-400' : 'text-indigo-400'
+                      }`}
+                    >
+                      <Clock className="h-3 w-3" />
+                      {rem
+                        ? cat.label
+                        : formatTime12h(evt.startTime)}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

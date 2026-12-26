@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  doesCalendarItemOccurOnDate,
+  getCalendarItemsForDate,
+} from '../src/utils/calendar.js';
+import {
   computeCourseAttendanceStats,
   computeOverallAttendance,
   getClassesForDate,
@@ -32,6 +36,14 @@ import {
   buildCleanWorkspaceState,
   buildDemoWorkspaceData,
 } from '../src/utils/storage.js';
+import {
+  MAX_PAIRED_DEVICES,
+  formatOtpDisplay,
+  generateOtpCode,
+  normalizeOtp,
+  parsePairHash,
+  summarizeSyncData,
+} from '../src/utils/p2pSync.js';
 import { createSyncPayload, decodeSyncInput } from '../src/utils/sync.js';
 
 test('date helpers compute day differences across month/year boundaries cleanly', () => {
@@ -254,4 +266,68 @@ test('fresh workspace starts completely empty while opt-in sample data is popula
   assert.ok(demo.habits.length > 0);
   assert.ok(demo.courses.length > 0);
   assert.equal(demo.prefs.onboardingCompleted, true);
+});
+
+test('Calendar Reminders support yearly recurrence, Feb 29 handling, and yearly ICS export', () => {
+  const bday = {
+    id: 'r1',
+    entryType: 'reminder',
+    category: 'birthday',
+    title: "Mom's Birthday",
+    date: '2026-05-14',
+    reminderTime: '08:00',
+    repeatYearly: true,
+  };
+  const leapBday = {
+    id: 'r2',
+    entryType: 'reminder',
+    category: 'birthday',
+    title: 'Leap Day',
+    date: '2024-02-29',
+    reminderTime: '09:00',
+    repeatYearly: true,
+  };
+  const trip = {
+    id: 'r3',
+    entryType: 'reminder',
+    category: 'travel',
+    title: 'Flight to Delhi',
+    date: '2026-12-30',
+    reminderTime: '06:00',
+    repeatYearly: false,
+  };
+
+  assert.equal(doesCalendarItemOccurOnDate(bday, '2027-05-14'), true);
+  assert.equal(doesCalendarItemOccurOnDate(bday, '2027-05-15'), false);
+  assert.equal(doesCalendarItemOccurOnDate(leapBday, '2026-02-28'), true);
+  assert.equal(doesCalendarItemOccurOnDate(trip, '2026-12-30'), true);
+  assert.equal(doesCalendarItemOccurOnDate(trip, '2027-12-30'), false);
+
+  const items = getCalendarItemsForDate(
+    [{ id: 'e1', entryType: 'event', title: 'Dinner', date: '2026-05-14', startTime: '19:00' }, bday],
+    '2027-05-14'
+  );
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, 'r1');
+
+  const ics = generateEventIcs(bday);
+  assert.match(ics, /RRULE:FREQ=YEARLY/);
+  assert.match(ics, /SUMMARY:\[Birthday\] Mom's Birthday/);
+});
+
+test('2-device OTP and QR pairing helpers enforce 6-digit codes and parse hashes cleanly', () => {
+  assert.equal(MAX_PAIRED_DEVICES, 2);
+  const otp = generateOtpCode();
+  assert.match(otp, /^\d{6}$/);
+  assert.equal(normalizeOtp('482-913'), '482913');
+  assert.equal(formatOtpDisplay('482913'), '482 913');
+
+  const parsed = parsePairHash('#pair=482913&k=ab12cd34');
+  assert.deepEqual(parsed, { otp: '482913', token: 'ab12cd34' });
+  assert.equal(parsePairHash('#pair=12'), null);
+
+  const counts = summarizeSyncData({ habits: [1, 2], tasks: [1], events: [], courses: [1], assessments: [] });
+  assert.equal(counts.habits, 2);
+  assert.equal(counts.tasks, 1);
+  assert.equal(counts.courses, 1);
 });

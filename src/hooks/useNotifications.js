@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  doesCalendarItemOccurOnDate,
+  getReminderCategoryMeta,
+  isReminderItem,
+} from '../utils/calendar.js';
+import {
   getClassesForDate,
   getUnresolvedAbsences,
 } from '../utils/college.js';
@@ -140,18 +145,28 @@ export function useNotifications({
       await markAndSend(key, 'Habit Reminder', label, `habit-${habit.id}`);
     }
 
-    // 2. Calendar event reminders
+    // 2. Calendar event & reminder alerts (including yearly repeats like birthdays)
     for (const evt of curEvents) {
-      if (evt.date !== todayStr || !evt.reminderTime || evt.reminderTime !== currentHHMM) {
-        continue;
+      if (!doesCalendarItemOccurOnDate(evt, todayStr)) continue;
+      const alertTime = isReminderItem(evt) ? evt.reminderTime || '09:00' : evt.reminderTime;
+      if (!alertTime || alertTime !== currentHHMM) continue;
+      const key = `${todayStr}:event:${evt.id}:${alertTime}`;
+      if (isReminderItem(evt)) {
+        const cat = getReminderCategoryMeta(evt.category);
+        await markAndSend(
+          key,
+          `${cat.label} Reminder: ${evt.title}`,
+          evt.notes || 'Scheduled in your Cadence Calendar',
+          `rem-${evt.id}`
+        );
+      } else {
+        await markAndSend(
+          key,
+          `Upcoming Event: ${evt.title}`,
+          `Starts at ${evt.startTime}${evt.endTime ? ` – ${evt.endTime}` : ''}`,
+          `event-${evt.id}`
+        );
       }
-      const key = `${todayStr}:event:${evt.id}:${evt.reminderTime}`;
-      await markAndSend(
-        key,
-        `Upcoming Event: ${evt.title}`,
-        `Starts at ${evt.startTime}${evt.endTime ? ` – ${evt.endTime}` : ''}`,
-        `event-${evt.id}`
-      );
     }
 
     // 3. College class 15-min reminders

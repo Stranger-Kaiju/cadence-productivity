@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   Bell,
+  BellPlus,
+  Cake,
   CalendarPlus,
   CheckCircle2,
   ChevronLeft,
@@ -9,9 +11,17 @@ import {
   Flame,
   GraduationCap,
   Pencil,
+  Plane,
   Plus,
+  Receipt,
+  Repeat,
   Trash2,
 } from 'lucide-react';
+import {
+  getCalendarItemsForDate,
+  getReminderCategoryMeta,
+  isReminderItem,
+} from '../utils/calendar.js';
 import { ASSESSMENT_KIND_META, getClassesForDate } from '../utils/college.js';
 import {
   addDays,
@@ -50,6 +60,13 @@ const HEATMAP_CELL_CLASSES = {
   none: 'bg-zinc-200/80 dark:bg-zinc-800/80 hover:ring-2 hover:ring-zinc-500',
 };
 
+const REMINDER_ICONS = {
+  birthday: Cake,
+  travel: Plane,
+  bill: Receipt,
+  personal: BellPlus,
+};
+
 export function CalendarView({
   todayStr,
   events,
@@ -68,6 +85,7 @@ export function CalendarView({
   const [cursorDate, setCursorDate] = useState(todayStr);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDate, setModalDate] = useState(todayStr);
+  const [modalEntryType, setModalEntryType] = useState('event');
   const [editingEvent, setEditingEvent] = useState(null);
 
   const cursorParsed = parseLocalDate(cursorDate);
@@ -140,9 +158,10 @@ export function CalendarView({
     setSelectedDate(todayStr);
   };
 
-  const handleDateClick = (dateStr) => {
+  const handleDateClick = (dateStr, entryType = 'event') => {
     setSelectedDate(dateStr);
     setModalDate(dateStr);
+    setModalEntryType(entryType);
     setEditingEvent(null);
     setModalOpen(true);
   };
@@ -155,13 +174,15 @@ export function CalendarView({
   const handleEditEvent = (evt) => {
     setSelectedDate(evt.date);
     setModalDate(evt.date);
+    setModalEntryType(isReminderItem(evt) ? 'reminder' : 'event');
     setEditingEvent(evt);
     setModalOpen(true);
   };
 
   const handleExportEvent = (evt) => {
     const ics = generateEventIcs(evt);
-    downloadIcsFile(`event-${slugifyFilename(evt.title)}.ics`, ics);
+    const prefix = isReminderItem(evt) ? 'reminder' : 'event';
+    downloadIcsFile(`${prefix}-${slugifyFilename(evt.title)}.ics`, ics);
   };
 
   const headerLabel =
@@ -169,7 +190,10 @@ export function CalendarView({
       ? cursorParsed.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
       : `${weekDays[0].monthShort} ${weekDays[0].day} – ${weekDays[6].monthShort} ${weekDays[6].day}`;
 
-  const selectedEvents = eventsByDate[selectedDate] || [];
+  const selectedEvents = useMemo(
+    () => getCalendarItemsForDate(events, selectedDate),
+    [events, selectedDate]
+  );
   const selectedTasks = tasksByDate[selectedDate] || [];
   const selectedAssessments = assessmentsByDate[selectedDate] || [];
   const selectedClasses = useMemo(
@@ -272,7 +296,7 @@ export function CalendarView({
               Calendar &amp; Events
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Shows custom events, to-dos, college exams/quizzes &amp; habit streak dots
+              Events, reminders (birthdays, travel), to-dos, exams &amp; streak dots
             </p>
           </div>
 
@@ -337,7 +361,16 @@ export function CalendarView({
 
             <button
               type="button"
-              onClick={() => handleDateClick(selectedDate)}
+              onClick={() => handleDateClick(selectedDate, 'reminder')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-pink-500/40 bg-pink-500/10 px-3 py-1.5 text-xs font-semibold text-pink-600 dark:text-pink-300 transition hover:bg-pink-600 hover:text-white"
+            >
+              <BellPlus className="h-3.5 w-3.5" />
+              <span>Add Reminder</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleDateClick(selectedDate, 'event')}
               className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -354,6 +387,10 @@ export function CalendarView({
             <span className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-indigo-500" />
               Event
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-pink-500" />
+              Reminder
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-amber-400" />
@@ -382,7 +419,7 @@ export function CalendarView({
 
             <div className="grid grid-cols-7 divide-x divide-y divide-zinc-200/80 dark:divide-zinc-800/80">
               {monthCells.map((cell) => {
-                const cellEvents = eventsByDate[cell.dateStr] || [];
+                const cellEvents = getCalendarItemsForDate(events, cell.dateStr);
                 const cellTasks = tasksByDate[cell.dateStr] || [];
                 const cellAsmts = assessmentsByDate[cell.dateStr] || [];
                 const habitSummary = showStreaks
@@ -433,14 +470,29 @@ export function CalendarView({
                     </div>
 
                     <div className="space-y-1 overflow-hidden">
-                      {cellEvents.slice(0, 2).map((evt) => (
-                        <div
-                          key={evt.id}
-                          className="truncate rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
-                        >
-                          {evt.startTime} {evt.title}
-                        </div>
-                      ))}
+                      {cellEvents.slice(0, 2).map((evt) => {
+                        if (isReminderItem(evt)) {
+                          const cat = getReminderCategoryMeta(evt.category);
+                          const RIcon = REMINDER_ICONS[cat.id] || BellPlus;
+                          return (
+                            <div
+                              key={`${evt.id}-${cell.dateStr}`}
+                              className={`flex items-center gap-1 truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${cat.chip}`}
+                            >
+                              <RIcon className="h-2.5 w-2.5 shrink-0" />
+                              <span className="truncate">{evt.title}</span>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div
+                            key={evt.id}
+                            className="truncate rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
+                          >
+                            {evt.startTime} {evt.title}
+                          </div>
+                        );
+                      })}
                       {cellAsmts.slice(0, 2).map((asmt) => (
                         <div
                           key={asmt.id}
@@ -480,7 +532,7 @@ export function CalendarView({
           /* WEEKLY VIEW */
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-7">
             {weekDays.map((wd) => {
-              const dayEvents = eventsByDate[wd.dateStr] || [];
+              const dayEvents = getCalendarItemsForDate(events, wd.dateStr);
               const dayTasks = tasksByDate[wd.dateStr] || [];
               const dayAsmts = assessmentsByDate[wd.dateStr] || [];
               const dayClasses = getClassesForDate(courses, wd.dateStr);
@@ -542,45 +594,65 @@ export function CalendarView({
                       </div>
                     ))}
 
-                    {dayEvents.map((evt) => (
-                      <div
-                        key={evt.id}
-                        className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-2 text-[11px]"
-                      >
-                        <div className="font-semibold text-indigo-700 dark:text-indigo-200 truncate">
-                          {evt.title}
-                        </div>
-                        <div className="mt-0.5 text-[10px] tabular-nums text-indigo-500 dark:text-indigo-300">
-                          {formatTime12h(evt.startTime)} – {formatTime12h(evt.endTime)}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleExportEvent(evt)}
-                            title="Export to Calendar (.ics)"
-                            className="rounded bg-indigo-600/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white"
+                    {dayEvents.map((evt) => {
+                      const rem = isReminderItem(evt);
+                      const cat = rem ? getReminderCategoryMeta(evt.category) : null;
+                      const RIcon = rem ? REMINDER_ICONS[cat.id] || BellPlus : null;
+                      return (
+                        <div
+                          key={`${evt.id}-${wd.dateStr}`}
+                          className={`rounded-lg border p-2 text-[11px] ${
+                            rem
+                              ? cat.pill
+                              : 'border-indigo-500/30 bg-indigo-500/10'
+                          }`}
+                        >
+                          <div
+                            className={`flex items-center gap-1 font-semibold truncate ${
+                              rem ? '' : 'text-indigo-700 dark:text-indigo-200'
+                            }`}
                           >
-                            .ics
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleEditEvent(evt)}
-                            aria-label={`Edit ${evt.title}`}
-                            className="ml-auto text-zinc-400 hover:text-zinc-200"
+                            {RIcon && <RIcon className="h-3 w-3 shrink-0" />}
+                            <span className="truncate">{evt.title}</span>
+                          </div>
+                          <div
+                            className={`mt-0.5 text-[10px] tabular-nums ${
+                              rem ? 'opacity-80' : 'text-indigo-500 dark:text-indigo-300'
+                            }`}
                           >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteEvent(evt.id)}
-                            aria-label={`Delete ${evt.title}`}
-                            className="text-zinc-400 hover:text-rose-500"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
+                            {rem
+                              ? `${cat.label} · ${formatTime12h(evt.reminderTime || '09:00')}`
+                              : `${formatTime12h(evt.startTime)} – ${formatTime12h(evt.endTime)}`}
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleExportEvent(evt)}
+                              title="Export to Calendar (.ics)"
+                              className="rounded bg-indigo-600/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white"
+                            >
+                              .ics
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEditEvent(evt)}
+                              aria-label={`Edit ${evt.title}`}
+                              className="ml-auto text-zinc-400 hover:text-zinc-200"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteEvent(evt.id)}
+                              aria-label={`Delete ${evt.title}`}
+                              className="text-zinc-400 hover:text-rose-500"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                     {dayAsmts.map((asmt) => (
                       <div
@@ -633,7 +705,15 @@ export function CalendarView({
               )}
               <button
                 type="button"
-                onClick={() => handleDateClick(selectedDate)}
+                onClick={() => handleDateClick(selectedDate, 'reminder')}
+                className="inline-flex items-center gap-1 rounded-lg border border-pink-500/35 bg-pink-500/10 px-2.5 py-1 text-xs font-medium text-pink-600 dark:text-pink-300 hover:bg-pink-600 hover:text-white"
+              >
+                <BellPlus className="h-3.5 w-3.5" />
+                <span>New Reminder</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDateClick(selectedDate, 'event')}
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-indigo-500/50"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -666,57 +746,82 @@ export function CalendarView({
                 </div>
               ))}
 
-              {selectedEvents.map((evt) => (
-                <div
-                  key={evt.id}
-                  className="flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 p-3 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                      {evt.title}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-3 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3 text-indigo-400" />
-                        {formatTime12h(evt.startTime)} – {formatTime12h(evt.endTime)}
-                      </span>
-                      {evt.reminderTime && (
-                        <span className="inline-flex items-center gap-1">
-                          <Bell className="h-3 w-3 text-amber-400" />
-                          Reminder {formatTime12h(evt.reminderTime)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+              {selectedEvents.map((evt) => {
+                const rem = isReminderItem(evt);
+                const cat = rem ? getReminderCategoryMeta(evt.category) : null;
+                const RIcon = rem ? REMINDER_ICONS[cat.id] || BellPlus : null;
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleExportEvent(evt)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-300 transition hover:bg-indigo-600 hover:text-white"
-                    >
-                      <CalendarPlus className="h-3.5 w-3.5" />
-                      <span>Export to Calendar (.ics)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleEditEvent(evt)}
-                      aria-label={`Edit ${evt.title}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-700 dark:hover:text-zinc-200"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteEvent(evt.id)}
-                      aria-label={`Delete ${evt.title}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/15 hover:text-rose-500"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                return (
+                  <div
+                    key={`${evt.id}-${selectedDate}`}
+                    className="flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 p-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {rem && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${cat.pill}`}
+                          >
+                            <RIcon className="h-3 w-3" />
+                            {cat.label}
+                          </span>
+                        )}
+                        <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                          {evt.title}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-3 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                        {!rem && (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="h-3 w-3 text-indigo-400" />
+                            {formatTime12h(evt.startTime)} – {formatTime12h(evt.endTime)}
+                          </span>
+                        )}
+                        {evt.reminderTime && (
+                          <span className="inline-flex items-center gap-1">
+                            <Bell className="h-3 w-3 text-amber-400" />
+                            Alert {formatTime12h(evt.reminderTime)}
+                          </span>
+                        )}
+                        {rem && evt.repeatYearly && (
+                          <span className="inline-flex items-center gap-1 text-pink-500 dark:text-pink-300">
+                            <Repeat className="h-3 w-3" />
+                            Yearly
+                          </span>
+                        )}
+                        {evt.notes && <span>&middot; {evt.notes}</span>}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleExportEvent(evt)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-300 transition hover:bg-indigo-600 hover:text-white"
+                      >
+                        <CalendarPlus className="h-3.5 w-3.5" />
+                        <span>Export to Calendar (.ics)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleEditEvent(evt)}
+                        aria-label={`Edit ${evt.title}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-700 dark:hover:text-zinc-200"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteEvent(evt.id)}
+                        aria-label={`Delete ${evt.title}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/15 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
               {selectedAssessments.map((asmt) => {
                 const course = courseMap.get(asmt.courseId);
@@ -785,8 +890,9 @@ export function CalendarView({
         <EventModal
           isOpen={modalOpen}
           initialDate={modalDate}
+          initialEntryType={modalEntryType}
           editingEvent={editingEvent}
-          dayEvents={eventsByDate[modalDate] || []}
+          dayEvents={getCalendarItemsForDate(events, modalDate)}
           dayTasks={tasksByDate[modalDate] || []}
           onClose={() => {
             setModalOpen(false);

@@ -26,21 +26,31 @@ function buildLocalDateTime(dateStr, hhmm) {
 }
 
 /**
- * Generates an RFC 5545 .ics calendar string for a single custom event.
+ * Generates an RFC 5545 .ics calendar string for a single custom event or a reminder
+ * (supports yearly recurrence for birthdays, travel, renewals, etc.).
  */
 export function generateEventIcs(event) {
-  const start = buildLocalDateTime(event.date, event.startTime || '09:00');
-  let end = buildLocalDateTime(event.date, event.endTime || event.startTime || '10:00');
+  const isReminder = event.entryType === 'reminder';
+  const startClock = isReminder ? event.reminderTime || '09:00' : event.startTime || '09:00';
+  const start = buildLocalDateTime(event.date, startClock);
+  let end = isReminder
+    ? new Date(start.getTime() + 15 * 60000)
+    : buildLocalDateTime(event.date, event.endTime || event.startTime || '10:00');
   if (end <= start) {
     end = new Date(start.getTime() + 30 * 60000);
   }
 
-  let alarmMinutes = 15;
-  if (event.reminderTime) {
+  let alarmMinutes = isReminder ? 0 : 15;
+  if (!isReminder && event.reminderTime) {
     const reminderDt = buildLocalDateTime(event.date, event.reminderTime);
     const diffMins = Math.round((start.getTime() - reminderDt.getTime()) / 60000);
     alarmMinutes = diffMins >= 0 ? diffMins : 0;
   }
+
+  const categoryTag =
+    isReminder && event.category
+      ? `[${event.category.charAt(0).toUpperCase()}${event.category.slice(1)}] `
+      : '';
 
   const lines = [
     'BEGIN:VCALENDAR',
@@ -49,12 +59,13 @@ export function generateEventIcs(event) {
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',
-    `UID:event-${event.id}@cadence.local`,
+    `UID:${isReminder ? 'rem' : 'event'}-${event.id}@cadence.local`,
     `DTSTAMP:${formatUtcIcsDateTime(new Date())}`,
     `DTSTART:${formatUtcIcsDateTime(start)}`,
     `DTEND:${formatUtcIcsDateTime(end)}`,
-    `SUMMARY:${escapeIcsText(event.title)}`,
-    `DESCRIPTION:${escapeIcsText('Scheduled in Cadence Productivity PWA')}`,
+    ...(isReminder && event.repeatYearly ? ['RRULE:FREQ=YEARLY'] : []),
+    `SUMMARY:${escapeIcsText(`${categoryTag}${event.title}`)}`,
+    `DESCRIPTION:${escapeIcsText(event.notes || (isReminder ? 'Reminder saved in Cadence' : 'Scheduled in Cadence Productivity PWA'))}`,
     'BEGIN:VALARM',
     'ACTION:DISPLAY',
     `DESCRIPTION:${escapeIcsText(`Reminder: ${event.title}`)}`,
