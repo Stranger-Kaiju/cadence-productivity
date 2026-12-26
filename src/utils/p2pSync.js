@@ -1,24 +1,29 @@
 /**
  * End-to-end encrypted 2-device pairing & sync using a 6-digit OTP and/or QR code.
  *
- * Why an E2EE HTTPS/WSS relay instead of WebRTC P2P?
- * - WebRTC frequently times out across Wi-Fi <-> 4G/5G mobile data, college Wi-Fi,
- *   or symmetric NATs without paid TURN servers.
- * - HTTPS/WSS on port 443 works reliably across virtually all networks.
- * - All synced data is encrypted in the browser using an ephemeral ECDH P-256 key
- *   exchange + AES-256-GCM before leaving the device, so the relay never sees plaintext.
- * - Strict 2-device limit: each session locks to the Host + first Receiver (device 3 is rejected).
+ * Uses MQTT v3.1.1 over WSS (EMQX primary + HiveMQ fallback) — works directly from
+ * GitHub Pages, Android, iPhone, Wi-Fi, and 4G/5G without CORS or WebRTC NAT failures.
+ *
+ * Security:
+ * - All synced data is encrypted in the browser using ephemeral ECDH P-256 + AES-256-GCM.
+ *   The MQTT broker never sees plaintext or the 6-digit OTP.
+ * - Strict 2-device limit: each session locks to Host + first Receiver (3rd device rejected).
+ * - Retained `host_ready` message lets the Receiver join immediately and is cleared on close.
  */
 
+import { connectMqttWs } from './mqttWs.js';
 import { createSyncPayload } from './sync.js';
 
 export const OTP_TTL_MS = 5 * 60 * 1000;
 export const MAX_PAIRED_DEVICES = 2;
 
-const RELAY_BASE_HTTP = 'https://ntfy.sh';
-const RELAY_BASE_WS = 'wss://ntfy.sh';
-const CHUNK_SIZE = 2800; // Stays comfortably below ntfy's 4096-byte inline message limit
-const LOOKUP_TIMEOUT_MS = 25000; // Only while searching for host_ready (never kills approved wait)
+export const DEFAULT_MQTT_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
+
+const CHUNK_SIZE = 8000; // Safe chunk size for public MQTT brokers
+const LOOKUP_TIMEOUT_MS = 25000;
 
 export function generateOtpCode() {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -52,13 +57,11 @@ export function formatOtpDisplay(otp = '') {
   return `${digits.slice(0, 3)} ${digits.slice(3)}`;
 }
 
-export function buildPairUrl(otp, token) {
+export function buildPairUrl(otp, token, brokerIndex = 0) {
   const cleanOtp = normalizeOtp(otp);
-  if (typeof window === 'undefined') {
-    return `#pair=${cleanOtp}${token ? `&k=${encodeURIComponent(token)}` : ''}`;
-  }
-  const base = `${window.location.origin}${window.location.pathname}`;
-  return `${base}#pair=${cleanOtp}${token ? `&k=${encodeURIComponent(token)}` : ''}`;
+  const query = `#pair=${cleanOtp}${token ? `&k=${encodeURIComponent(token)}` : ''}&b=${brokerIndex}`;
+  if (typeof window === 'undefined') return query;
+  return `${window.location.origin}${window.location.pathname}${query}`;
 }
 
 export function parsePairHash(hashStr = '') {
@@ -69,12 +72,16 @@ export function parsePairHash(hashStr = '') {
   if (otp.length !== 6) return null;
 
   let token = '';
+  let brokerIndex = null;
   for (const part of rest) {
     if (part.startsWith('k=')) {
       token = decodeURIComponent(part.slice(2));
+    } else if (part.startsWith('b=')) {
+      const idx = Number.parseInt(part.slice(2), 10);
+      if (Number.isInteger(idx) && idx >= 0) brokerIndex = idx;
     }
   }
-  return { otp, token };
+  return { otp, token, brokerIndex };
 }
 
 export function clearPairHashFromUrl() {
@@ -113,10 +120,10 @@ function base64ToBytes(b64) {
 
 export async function deriveTopicForOtp(otp) {
   const clean = normalizeOtp(otp);
-  const encoded = new TextEncoder().encode(`cadence-e2e-v3:${clean}`);
+  const encoded = new TextEncoder().encode(`cadence-e2e-v4:${clean}`);
   const digest = await crypto.subtle.digest('SHA-256', encoded);
   const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  return `cadence-s-${hex.slice(0, 24)}`;
+  return `cadence/sync/${hex.slice(0, 24)}`;
 }
 
 async function generateEcdhKeyPair() {
@@ -224,35 +231,20 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function publishMessage(topic, messageObj, baseHttp = RELAY_BASE_HTTP) {
-  const body = JSON.stringify(messageObj);
-  const res = await fetch(`${baseHttp}/${topic}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain' },
-    body,
-  });
-  if (!res.ok) {
-    throw new Error(`Relay publish failed (${res.status})`);
-  }
-}
-
-function openRelaySocket(topic, { since = 'all', baseWs = RELAY_BASE_WS, onMessage, onOpen, onError }) {
-  const ws = new WebSocket(`${baseWs}/${topic}/ws?since=${encodeURIComponent(since)}`);
-  ws.addEventListener('open', () => onOpen?.());
-  ws.addEventListener('error', (err) => onError?.(err));
-  ws.addEventListener('message', (event) => {
+async function connectFirstAvailableBroker(brokers, opts) {
+  let lastErr = null;
+  for (let i = 0; i < brokers.length; i++) {
     try {
-      const envelope = JSON.parse(event.data);
-      if (envelope?.event !== 'message' || typeof envelope.message !== 'string') return;
-      const msg = JSON.parse(envelope.message);
-      if (msg && typeof msg === 'object') {
-        onMessage?.(msg, envelope);
-      }
-    } catch {
-      // Ignore malformed/unrelated messages
+      const client = await connectMqttWs(brokers[i], {
+        ...opts,
+        clientId: `cad_${generateRandomHex(7)}`,
+      });
+      return { client, brokerIndex: i };
+    } catch (err) {
+      lastErr = err;
     }
-  });
-  return ws;
+  }
+  throw lastErr || new Error('No sync broker reachable');
 }
 
 /**
@@ -266,8 +258,8 @@ export async function startHostPairingSession({
   onComplete,
   onError,
   onExpired,
-  relayHttp = RELAY_BASE_HTTP,
-  relayWs = RELAY_BASE_WS,
+  brokers = DEFAULT_MQTT_BROKERS,
+  wsHeaders,
 }) {
   if (typeof crypto === 'undefined' || !crypto.subtle) {
     onError?.('Secure browser encryption (HTTPS) is required for live OTP/QR sync.');
@@ -277,8 +269,9 @@ export async function startHostPairingSession({
   const otp = generateOtpCode();
   const token = generatePairToken();
   const sessionId = generateRandomHex(6);
-  const topic = await deriveTopicForOtp(otp);
-  const pairUrl = buildPairUrl(otp, token);
+  const baseTopic = await deriveTopicForOtp(otp);
+  const readyTopic = `${baseTopic}/ready`;
+  const msgTopic = `${baseTopic}/msg`;
   const expiresAt = Date.now() + OTP_TTL_MS;
   const hostKeys = await generateEcdhKeyPair();
   const hostPubB64 = await exportPublicKeyB64(hostKeys.publicKey);
@@ -286,22 +279,35 @@ export async function startHostPairingSession({
   let closed = false;
   let pairedDeviceId = null;
   let transferStarted = false;
-  let ws = null;
-  let reconnectTimer = null;
+  let client = null;
   let expiryTimer = null;
 
-  const publishClosed = () => {
-    publishMessage(topic, { type: 'closed', sessionId }, relayHttp).catch(() => {});
+  const publishJson = (topic, obj, opts) => {
+    try {
+      client?.publish(topic, JSON.stringify(obj), opts);
+    } catch {
+      // Ignore if already closed
+    }
+  };
+
+  const clearRetainedReady = () => {
+    try {
+      client?.publish(readyTopic, '', { retain: true });
+    } catch {
+      // Ignore
+    }
   };
 
   const destroy = ({ announceClose = true } = {}) => {
     if (closed) return;
     closed = true;
     if (expiryTimer) clearTimeout(expiryTimer);
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    if (announceClose) publishClosed();
+    if (announceClose) {
+      clearRetainedReady();
+      publishJson(msgTopic, { type: 'closed', sessionId });
+    }
     try {
-      ws?.close();
+      client?.close();
     } catch {
       // Ignore
     }
@@ -329,9 +335,9 @@ export async function startHostPairingSession({
 
       for (let i = 0; i < chunks.length; i++) {
         if (closed) return;
-        await publishMessage(
-          topic,
-          {
+        client.publish(
+          msgTopic,
+          JSON.stringify({
             type: 'chunk',
             sessionId,
             targetDeviceId: receiverDeviceId,
@@ -341,107 +347,62 @@ export async function startHostPairingSession({
             iv: i === 0 ? iv : undefined,
             encoding: i === 0 ? encoding : undefined,
             data: chunks[i],
-          },
-          relayHttp
+          })
         );
-        if (i < chunks.length - 1) await sleep(90);
+        if (i < chunks.length - 1) await sleep(50);
       }
     } catch {
       transferStarted = false;
-      onError?.('Failed to encrypt or send snapshot. Check internet and try again.');
+      onError?.('Failed to encrypt or send snapshot. Please try again.');
     }
   };
 
-  const connectSocket = (isInitial = false) => {
-    if (closed) return;
-    ws = openRelaySocket(topic, {
-      since: isInitial ? '1m' : 'all',
-      baseWs: relayWs,
-      onOpen: async () => {
-        if (closed) return;
-        if (isInitial) {
-          try {
-            await publishMessage(
-              topic,
-              {
-                type: 'host_ready',
-                sessionId,
-                pubKey: hostPubB64,
-                createdAt: Date.now(),
-                expiresAt,
-              },
-              relayHttp
-            );
-            if (!closed) {
-              onReady?.({
-                otp,
-                token,
-                pairUrl,
-                expiresAt,
-                connectedDevices: 1,
-                maxDevices: MAX_PAIRED_DEVICES,
-              });
-            }
-          } catch {
-            if (!closed) {
-              onError?.('Could not reach sync relay (check internet or use File Backup).');
-              destroy({ announceClose: false });
-            }
-          }
+  try {
+    const conn = await connectFirstAvailableBroker(brokers, {
+      wsHeaders,
+      onMessage: ({ topic, payload }) => {
+        if (closed || topic !== msgTopic || !payload) return;
+        let msg;
+        try {
+          msg = JSON.parse(payload);
+        } catch {
+          return;
         }
-      },
-      onMessage: (msg) => {
-        if (closed || msg.sessionId !== sessionId) return;
+        if (!msg || msg.sessionId !== sessionId) return;
 
         if (msg.type === 'join' && msg.deviceId && msg.pubKey) {
-          // Strict 2-device cap: reject any 3rd device trying the same OTP
+          // Strict 2-device limit (Host + first Receiver)
           if (pairedDeviceId && pairedDeviceId !== msg.deviceId) {
-            publishMessage(
-              topic,
-              {
-                type: 'full',
-                sessionId,
-                targetDeviceId: msg.deviceId,
-                reason: 'Session full: maximum 2 devices can pair at a time.',
-              },
-              relayHttp
-            ).catch(() => {});
+            publishJson(msgTopic, {
+              type: 'full',
+              sessionId,
+              targetDeviceId: msg.deviceId,
+              reason: 'Session full: maximum 2 devices can pair at a time.',
+            });
             return;
           }
-
-          if (pairedDeviceId === msg.deviceId) return; // Ignore duplicate join
+          if (pairedDeviceId === msg.deviceId) return;
           pairedDeviceId = msg.deviceId;
 
           if (msg.token && msg.token === token) {
-            // QR scan verified automatically via embedded secret token
             sendEncryptedSnapshot(msg.deviceId, msg.pubKey);
           } else {
-            // Manual 6-digit OTP entry: let Host confirm before sending
-            publishMessage(
-              topic,
-              {
-                type: 'awaiting_approval',
-                sessionId,
-                targetDeviceId: msg.deviceId,
-              },
-              relayHttp
-            ).catch(() => {});
-
+            publishJson(msgTopic, {
+              type: 'awaiting_approval',
+              sessionId,
+              targetDeviceId: msg.deviceId,
+            });
             onPeerWaitingApproval?.({
               connectedDevices: 2,
               maxDevices: MAX_PAIRED_DEVICES,
               approveSend: () => sendEncryptedSnapshot(msg.deviceId, msg.pubKey),
               reject: () => {
-                publishMessage(
-                  topic,
-                  {
-                    type: 'rejected',
-                    sessionId,
-                    targetDeviceId: msg.deviceId,
-                    reason: 'Transfer declined on the other device.',
-                  },
-                  relayHttp
-                ).catch(() => {});
+                publishJson(msgTopic, {
+                  type: 'rejected',
+                  sessionId,
+                  targetDeviceId: msg.deviceId,
+                  reason: 'Transfer declined on the other device.',
+                });
                 pairedDeviceId = null;
                 transferStarted = false;
               },
@@ -449,21 +410,56 @@ export async function startHostPairingSession({
           }
         } else if (msg.type === 'ack' && msg.deviceId === pairedDeviceId) {
           onComplete?.();
-          setTimeout(() => destroy({ announceClose: true }), 250);
+          setTimeout(() => destroy({ announceClose: true }), 200);
+        }
+      },
+      onClose: () => {
+        if (!closed) {
+          onError?.('Sync connection dropped. Tap Regenerate OTP & QR to retry.');
+          destroy({ announceClose: false });
         }
       },
     });
 
-    ws.addEventListener('close', () => {
-      if (!closed) {
-        reconnectTimer = setTimeout(() => connectSocket(false), 1500);
-      }
+    if (closed) {
+      conn.client.close();
+      return { destroy: () => {} };
+    }
+
+    client = conn.client;
+    const pairUrl = buildPairUrl(otp, token, conn.brokerIndex);
+
+    client.subscribe(msgTopic);
+    client.publish(
+      readyTopic,
+      JSON.stringify({
+        type: 'host_ready',
+        sessionId,
+        pubKey: hostPubB64,
+        createdAt: Date.now(),
+        expiresAt,
+      }),
+      { retain: true }
+    );
+
+    onReady?.({
+      otp,
+      token,
+      pairUrl,
+      expiresAt,
+      brokerIndex: conn.brokerIndex,
+      connectedDevices: 1,
+      maxDevices: MAX_PAIRED_DEVICES,
     });
-  };
 
-  connectSocket(true);
-
-  return { otp, token, pairUrl, expiresAt, destroy: () => destroy({ announceClose: true }) };
+    return { otp, token, pairUrl, expiresAt, destroy: () => destroy({ announceClose: true }) };
+  } catch {
+    if (!closed) {
+      onError?.('Could not reach sync relay (check internet or use File Backup).');
+      destroy({ announceClose: false });
+    }
+    return { destroy: () => {} };
+  }
 }
 
 /**
@@ -472,11 +468,12 @@ export async function startHostPairingSession({
 export async function startReceiverPairingSession({
   otp,
   token = '',
+  brokerIndex = null,
   onStatus,
   onPayload,
   onError,
-  relayHttp = RELAY_BASE_HTTP,
-  relayWs = RELAY_BASE_WS,
+  brokers = DEFAULT_MQTT_BROKERS,
+  wsHeaders,
 }) {
   const cleanOtp = normalizeOtp(otp);
   if (cleanOtp.length !== 6) {
@@ -489,35 +486,39 @@ export async function startReceiverPairingSession({
     return { destroy: () => {} };
   }
 
-  const topic = await deriveTopicForOtp(cleanOtp);
+  const baseTopic = await deriveTopicForOtp(cleanOtp);
+  const readyTopic = `${baseTopic}/ready`;
+  const msgTopic = `${baseTopic}/msg`;
   const deviceId = generateRandomHex(6);
   const receiverKeys = await generateEcdhKeyPair();
   const receiverPubB64 = await exportPublicKeyB64(receiverKeys.publicKey);
 
+  // If QR URL specifies exact broker index, try that one first; otherwise check all brokers
+  const orderedBrokers =
+    brokerIndex !== null && brokers[brokerIndex]
+      ? [brokers[brokerIndex], ...brokers.filter((_, i) => i !== brokerIndex)]
+      : brokers;
+
   let closed = false;
-  let ws = null;
-  let activeSessionId = null;
-  let hostPubKey = null;
-  let aesKey = null;
   let joined = false;
   let received = false;
-  const closedSessions = new Set();
-  const pendingHosts = [];
+  let activeSessionId = null;
+  let aesKey = null;
+  let activeClient = null;
+  const clients = [];
   const transfers = new Map();
   let lookupTimer = null;
-  let joinDebounceTimer = null;
-  let reconnectTimer = null;
 
   const destroy = () => {
     if (closed) return;
     closed = true;
     if (lookupTimer) clearTimeout(lookupTimer);
-    if (joinDebounceTimer) clearTimeout(joinDebounceTimer);
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    try {
-      ws?.close();
-    } catch {
-      // Ignore
+    for (const c of clients) {
+      try {
+        c.close();
+      } catch {
+        // Ignore
+      }
     }
   };
 
@@ -530,48 +531,7 @@ export async function startReceiverPairingSession({
     }
   }, LOOKUP_TIMEOUT_MS);
 
-  const attemptJoinBestHost = async () => {
-    if (closed || joined || received) return;
-    const now = Date.now();
-    const validHosts = pendingHosts
-      .filter((h) => h.expiresAt > now && !closedSessions.has(h.sessionId))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    if (validHosts.length === 0) return;
-
-    const chosen = validHosts[0];
-    joined = true;
-    activeSessionId = chosen.sessionId;
-    if (lookupTimer) clearTimeout(lookupTimer);
-
-    try {
-      hostPubKey = await importPublicKeyB64(chosen.pubKey);
-      aesKey = await deriveSharedAesKey(receiverKeys.privateKey, hostPubKey);
-
-      onStatus?.(
-        token
-          ? 'Paired (2/2 devices)! Decrypting incoming snapshot…'
-          : 'Connected (2/2 devices)! Confirming with the other device…'
-      );
-
-      await publishMessage(
-        topic,
-        {
-          type: 'join',
-          sessionId: activeSessionId,
-          deviceId,
-          pubKey: receiverPubB64,
-          token: token || null,
-        },
-        relayHttp
-      );
-    } catch {
-      onError?.('Could not reach sync relay (check internet or use File Backup).');
-      destroy();
-    }
-  };
-
-  const handleChunk = async (msg) => {
+  const handleChunk = async (clientRef, msg) => {
     if (!aesKey || msg.targetDeviceId !== deviceId) return;
     const tid = msg.transferId || 'default';
     let entry = transfers.get(tid);
@@ -609,12 +569,15 @@ export async function startReceiverPairingSession({
           cipherB64: entry.parts.join(''),
         });
         onPayload?.(payload, () => {
-          publishMessage(
-            topic,
-            { type: 'ack', sessionId: activeSessionId, deviceId },
-            relayHttp
-          ).catch(() => {});
-          setTimeout(destroy, 250);
+          try {
+            clientRef.publish(
+              msgTopic,
+              JSON.stringify({ type: 'ack', sessionId: activeSessionId, deviceId })
+            );
+          } catch {
+            // Ignore
+          }
+          setTimeout(destroy, 200);
         });
       } catch {
         onError?.('Failed to decrypt synced data. Please regenerate a new OTP and retry.');
@@ -623,65 +586,100 @@ export async function startReceiverPairingSession({
     }
   };
 
-  const connectSocket = () => {
-    if (closed) return;
-    ws = openRelaySocket(topic, {
-      since: 'all',
-      baseWs: relayWs,
-      onOpen: () => {
-        if (!closed && !joined) {
-          onStatus?.('Looking up OTP session…');
-        }
-      },
-      onMessage: (msg) => {
-        if (closed) return;
+  onStatus?.('Looking up OTP session…');
 
-        if (msg.type === 'closed' && msg.sessionId) {
-          closedSessions.add(msg.sessionId);
-          if (activeSessionId === msg.sessionId && !received) {
+  let anyConnected = false;
+  for (const brokerUrl of orderedBrokers) {
+    if (closed || joined) break;
+    try {
+      const client = await connectMqttWs(brokerUrl, {
+        clientId: `cad_${generateRandomHex(7)}`,
+        wsHeaders,
+        onMessage: async ({ topic, payload }) => {
+          if (closed || !payload) return;
+          let msg;
+          try {
+            msg = JSON.parse(payload);
+          } catch {
+            return;
+          }
+
+          if (topic === readyTopic && msg?.type === 'host_ready' && msg.sessionId && msg.pubKey) {
+            if (joined || msg.expiresAt <= Date.now()) return;
+            joined = true;
+            activeSessionId = msg.sessionId;
+            activeClient = client;
+            if (lookupTimer) clearTimeout(lookupTimer);
+
+            try {
+              const hostPub = await importPublicKeyB64(msg.pubKey);
+              aesKey = await deriveSharedAesKey(receiverKeys.privateKey, hostPub);
+              client.subscribe(msgTopic);
+              await sleep(120);
+              if (closed) return;
+              onStatus?.(
+                token
+                  ? 'Paired (2/2 devices)! Decrypting incoming snapshot…'
+                  : 'Connected (2/2 devices)! Confirming with the other device…'
+              );
+              client.publish(
+                msgTopic,
+                JSON.stringify({
+                  type: 'join',
+                  sessionId: activeSessionId,
+                  deviceId,
+                  pubKey: receiverPubB64,
+                  token: token || null,
+                })
+              );
+            } catch {
+              onError?.('Could not complete encrypted pairing. Please retry.');
+              destroy();
+            }
+            return;
+          }
+
+          if (topic !== msgTopic || !activeSessionId || client !== activeClient) return;
+          if (!msg || msg.sessionId !== activeSessionId) return;
+
+          if (msg.type === 'closed' && !received) {
             onError?.('That OTP session expired or was closed on the other device.');
             destroy();
+          } else if (msg.type === 'awaiting_approval' && msg.targetDeviceId === deviceId) {
+            onStatus?.('Connected (2/2 devices)! Tap "Send Data Now" on the other device…');
+          } else if (msg.type === 'full' && msg.targetDeviceId === deviceId) {
+            onError?.(msg.reason || 'Pairing session is full (maximum 2 devices at a time).');
+            destroy();
+          } else if (msg.type === 'rejected' && msg.targetDeviceId === deviceId) {
+            onError?.(msg.reason || 'Transfer declined on the other device.');
+            destroy();
+          } else if (msg.type === 'chunk') {
+            handleChunk(client, msg);
           }
-          return;
-        }
+        },
+      });
 
-        if (msg.type === 'host_ready' && msg.sessionId && msg.pubKey) {
-          if (closedSessions.has(msg.sessionId) || msg.expiresAt <= Date.now()) return;
-          if (!pendingHosts.some((h) => h.sessionId === msg.sessionId)) {
-            pendingHosts.push(msg);
-          }
-          // Brief debounce so replay catches both host_ready and any closed marker first
-          if (!joined) {
-            if (joinDebounceTimer) clearTimeout(joinDebounceTimer);
-            joinDebounceTimer = setTimeout(attemptJoinBestHost, 350);
-          }
-          return;
-        }
-
-        if (!activeSessionId || msg.sessionId !== activeSessionId) return;
-
-        if (msg.type === 'awaiting_approval' && msg.targetDeviceId === deviceId) {
-          onStatus?.('Connected (2/2 devices)! Tap "Send Data Now" on the other device…');
-        } else if (msg.type === 'full' && msg.targetDeviceId === deviceId) {
-          onError?.(msg.reason || 'Pairing session is full (maximum 2 devices at a time).');
-          destroy();
-        } else if (msg.type === 'rejected' && msg.targetDeviceId === deviceId) {
-          onError?.(msg.reason || 'Transfer declined on the other device.');
-          destroy();
-        } else if (msg.type === 'chunk') {
-          handleChunk(msg);
-        }
-      },
-    });
-
-    ws.addEventListener('close', () => {
-      if (!closed && !received) {
-        reconnectTimer = setTimeout(connectSocket, 1500);
+      if (closed || joined) {
+        client.close();
+        break;
       }
-    });
-  };
 
-  connectSocket();
+      anyConnected = true;
+      clients.push(client);
+      client.subscribe(readyTopic);
+
+      // Give this broker a moment to deliver any retained host_ready before trying fallback broker
+      await sleep(1400);
+      if (joined) break;
+    } catch {
+      // Try next broker
+    }
+  }
+
+  if (!closed && !anyConnected) {
+    onError?.('Could not reach sync relay (check internet or use File Backup).');
+    destroy();
+  }
 
   return { destroy };
 }

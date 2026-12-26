@@ -152,7 +152,7 @@ export function SyncModal({
   }, [stateSnapshot, stopHost]);
 
   const launchReceiverSession = useCallback(
-    async (otp, token = '') => {
+    async (otp, token = '', brokerIndex = null) => {
       const clean = normalizeOtp(otp);
       if (clean.length !== 6) {
         setStatusMsg({ type: 'err', text: 'Enter a valid 6-digit OTP code.' });
@@ -169,6 +169,7 @@ export function SyncModal({
         const session = await startReceiverPairingSession({
           otp: clean,
           token,
+          brokerIndex,
           onStatus: (text) => setReceiverStatusText(text),
           onPayload: (payload, acknowledge) => {
             ackFnRef.current = acknowledge;
@@ -207,7 +208,11 @@ export function SyncModal({
     if (incomingPair?.otp) {
       setMode('receive');
       setOtpInput(incomingPair.otp);
-      launchReceiverSession(incomingPair.otp, incomingPair.token || '');
+      launchReceiverSession(
+        incomingPair.otp,
+        incomingPair.token || '',
+        incomingPair.brokerIndex ?? null
+      );
       return;
     }
 

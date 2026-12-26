@@ -37,6 +37,11 @@ import {
   buildDemoWorkspaceData,
 } from '../src/utils/storage.js';
 import {
+  buildPublishPacket,
+  decodePublishPacket,
+  parseMqttPackets,
+} from '../src/utils/mqttWs.js';
+import {
   MAX_PAIRED_DEVICES,
   decryptPayloadFromTransfer,
   deriveTopicForOtp,
@@ -326,9 +331,28 @@ test('2-device OTP and QR pairing helpers enforce 6-digit codes and parse hashes
   assert.equal(normalizeOtp('482-913'), '482913');
   assert.equal(formatOtpDisplay('482913'), '482 913');
 
-  const parsed = parsePairHash('#pair=482913&k=ab12cd34');
-  assert.deepEqual(parsed, { otp: '482913', token: 'ab12cd34' });
+  const parsed = parsePairHash('#pair=482913&k=ab12cd34&b=1');
+  assert.deepEqual(parsed, { otp: '482913', token: 'ab12cd34', brokerIndex: 1 });
+  assert.deepEqual(parsePairHash('#pair=482913&k=ab12cd34'), {
+    otp: '482913',
+    token: 'ab12cd34',
+    brokerIndex: null,
+  });
   assert.equal(parsePairHash('#pair=12'), null);
+
+  // Verify MQTT v3.1.1 PUBLISH framing & decoding round-trip
+  const pktBytes = buildPublishPacket('cadence/sync/abc/ready', '{"type":"host_ready"}', {
+    retain: true,
+  });
+  const { packets, remaining } = parseMqttPackets(pktBytes);
+  assert.equal(packets.length, 1);
+  assert.equal(remaining.length, 0);
+  const decoded = decodePublishPacket(packets[0].headerByte, packets[0].body);
+  assert.deepEqual(decoded, {
+    topic: 'cadence/sync/abc/ready',
+    payload: '{"type":"host_ready"}',
+    retain: true,
+  });
 
   const counts = summarizeSyncData({ habits: [1, 2], tasks: [1], events: [], courses: [1], assessments: [] });
   assert.equal(counts.habits, 2);
