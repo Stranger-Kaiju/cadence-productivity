@@ -38,10 +38,14 @@ import {
 } from '../src/utils/storage.js';
 import {
   MAX_PAIRED_DEVICES,
+  decryptPayloadFromTransfer,
+  deriveTopicForOtp,
+  encryptPayloadForTransfer,
   formatOtpDisplay,
   generateOtpCode,
   normalizeOtp,
   parsePairHash,
+  splitIntoChunks,
   summarizeSyncData,
 } from '../src/utils/p2pSync.js';
 import { createSyncPayload, decodeSyncInput } from '../src/utils/sync.js';
@@ -330,4 +334,38 @@ test('2-device OTP and QR pairing helpers enforce 6-digit codes and parse hashes
   assert.equal(counts.habits, 2);
   assert.equal(counts.tasks, 1);
   assert.equal(counts.courses, 1);
+});
+
+test('E2EE sync derives deterministic topics, encrypts/decrypts via ECDH AES-GCM, and chunks cleanly', async () => {
+  const topicA = await deriveTopicForOtp('482913');
+  const topicB = await deriveTopicForOtp('482-913');
+  assert.equal(topicA, topicB);
+  assert.ok(!topicA.includes('482913'));
+
+  const host = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+  const recv = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+  const hostKey = await crypto.subtle.deriveKey(
+    { name: 'ECDH', public: recv.publicKey },
+    host.privateKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+  const recvKey = await crypto.subtle.deriveKey(
+    { name: 'ECDH', public: host.publicKey },
+    recv.privateKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+
+  const sample = { app: 'cadence-pwa', data: { habits: Array.from({ length: 40 }, (_, i) => ({ id: `h${i}`, title: `Daily habit number ${i}` })) } };
+  const encrypted = await encryptPayloadForTransfer(hostKey, sample);
+  const chunks = splitIntoChunks(encrypted.cipherB64, 500);
+  assert.ok(chunks.length >= 1);
+  const decrypted = await decryptPayloadFromTransfer(recvKey, {
+    ...encrypted,
+    cipherB64: chunks.join(''),
+  });
+  assert.deepEqual(decrypted, sample);
 });

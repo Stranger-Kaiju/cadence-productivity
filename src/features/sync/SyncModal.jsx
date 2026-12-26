@@ -340,7 +340,7 @@ export function SyncModal({
                 2-Device Sync (OTP &amp; QR)
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Direct peer-to-peer pairing &middot; max 2 devices at a time
+                End-to-end encrypted &middot; works on Wi-Fi &amp; mobile data (max 2 devices)
               </p>
             </div>
           </div>
@@ -506,7 +506,7 @@ export function SyncModal({
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
                     {hostState === 'expired'
                       ? 'This OTP code expired after 5 minutes.'
-                      : 'Could not establish a live pairing session.'}
+                      : 'Could not start an encrypted sync session.'}
                   </p>
                   <button
                     type="button"
